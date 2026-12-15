@@ -38,6 +38,20 @@ function validateDestinationSwitch(choice:any,link:any,scope:any,owners:any[],as
  }))fail('Cette activité possède déjà une association ou un ancien lien à vérifier.',409);
  return {previousActivityId:String(link.activity_id),activityId:target};
 }
+function termDecision(choice:any,activityId:string|null,gestionTerm:number){
+ if(choice===undefined){
+  // An older page cannot request a change to an existing Mozaïk term.
+  if(activityId)fail('Actualise Gestion des notes pour confirmer l’étape Mozaïk.',409);
+  return {activityId,source:'gestion',expectedTerm:null,gestionTerm};
+ }
+ if(!choice||choice.activityId!==activityId||choice.gestionTerm!==gestionTerm||
+    !['mozaik','gestion'].includes(choice.source)||
+    (choice.expectedTerm!==null&&![1,2,3].includes(choice.expectedTerm))||
+    (!activityId&&choice.expectedTerm!==null)||
+    (choice.source==='mozaik'&&(!activityId||choice.expectedTerm===null)))
+   fail('Le travail ou son étape a changé. Reprends la préparation.',409);
+ return {activityId,source:choice.source,expectedTerm:choice.expectedTerm,gestionTerm};
+}
 async function prepare(client:any,body:any){
   const teacher=await teacherFromToken(client,String(body.teacherToken||""));
   const assignmentId=String(body.assignmentId||"");const groupCode=cleanGroupCode(body.groupCode);
@@ -78,10 +92,13 @@ async function prepare(client:any,body:any){
   const rows=(results||[]).filter((r:any)=>map.has(r.student_email)).map((r:any)=>({email:r.student_email,name:map.get(r.student_email).name,grade:r.grade===null||String(r.grade).trim()===""?NaN:Number(r.grade),...(aligned?{baseScore:r.base_score??null,baseMax:r.base_max??null,baseSource:r.base_source??null}:{})}));
   if(rows.some((r:any)=>!Number.isFinite(r.grade)))fail("Une note est illisible. Aucune valeur ne sera remplacée par zéro.");
   if(!rows.length)fail("Aucune note à synchroniser pour ce groupe.");
-  const s={term:a.term,period:a.mozaik_period,activityDate:a.activity_date,weight:a.weight,competenceKind:a.mozaik_competence_kind,competenceCode:a.mozaik_competence_code,homework:a.mozaik_homework,showInSchedule:a.mozaik_show_in_schedule,reportCardEnabled:a.report_card_enabled,resultsVisible:a.mozaik_results_visible};const term=Number(s.term);const period=Number(s.period);const maxScore=Number(a.max_score);
+  const s={term:a.term,period:a.mozaik_period,activityDate:a.activity_date,weight:a.weight,competenceKind:a.mozaik_competence_kind,competenceCode:a.mozaik_competence_code,homework:a.mozaik_homework,showInSchedule:a.mozaik_show_in_schedule,reportCardEnabled:a.report_card_enabled,resultsVisible:a.mozaik_results_visible};const gestionTerm=Number(s.term);const period=Number(s.period);const maxScore=Number(a.max_score);
   const weightRaw=s.weight===""||s.weight===null||s.weight===undefined?a.weight:s.weight;const weight=weightRaw===null||weightRaw===undefined||weightRaw===""?null:Number(weightRaw);
   if(a.import_state==="metadata_only"||a.max_score===null||!Number.isFinite(maxScore)||maxScore<=0)fail("Complète le maximum du travail avant synchronisation.");
-  if(![1,2,3].includes(term))fail("Étape invalide.");
+  if(![1,2,3].includes(gestionTerm))fail("Étape invalide.");
+  const activityId=switched?switched.activityId:(link?.activity_id||null);
+  const termChoice=termDecision(body.termChoice,activityId,gestionTerm);
+  const term=termChoice.source==='mozaik'?termChoice.expectedTerm:gestionTerm;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s.activityDate||"")))fail("Date invalide.");
   if(!Number.isFinite(period)||period<1||period>20)fail("Période invalide.");
   // Ne pas valider la pondération de Gestion si la référence explicite est Mozaïk.
@@ -89,7 +106,7 @@ async function prepare(client:any,body:any){
   if(weightSource!=="mozaik"&&((weight===null&&s.reportCardEnabled===true&&(weightSource==="gestion"||a.source_metadata?.mozaik?.weight!==null))||weight!==null&&(!Number.isFinite(weight)||weight<0||weight>100)))fail("Entre une pondération entre 0 et 100.");
   const {competenceKind,competenceCode}=competenceForSync(a,switched?null:link);
   if(competenceKind&&!['lecture','ecriture','oral'].includes(competenceKind))fail("Compétence invalide.");
-  const payload:any={sourceRevision:a.revision,protocolVersion:2,scope,group:{code:groupCode,establishmentId:g.establishment_id,groupCourseId:g.group_course_id,groupMatterId:g.group_matter_id,subjectCode:g.subject_code},assignment:{id:a.id,title:a.title,competencies:a.competencies||[],term,activityDate:String(s.activityDate),period,homework:!!s.homework,showInSchedule:s.showInSchedule!==false,reportCardEnabled:!!s.reportCardEnabled,weight,maxScore,weightSource,...(aligned?{alignmentVersion:1,maximumSource}:{}),resultsVisible:!!s.resultsVisible,sourceMetadata:a.source_metadata?.mozaik||null,metadataOverrides:Array.isArray(a.source_metadata?.mozaikOverrides)?a.source_metadata.mozaikOverrides.filter((key:string)=>["reportCardEnabled","weight","resultsVisible","showInSchedule","homework"].includes(key)):[],competenceKind,competenceCode},results:rows,link:link?{activityId:link.activity_id||"",competenceCode:link.competence_code||""}:null};
+  const payload:any={sourceRevision:a.revision,protocolVersion:2,scope,group:{code:groupCode,establishmentId:g.establishment_id,groupCourseId:g.group_course_id,groupMatterId:g.group_matter_id,subjectCode:g.subject_code},assignment:{id:a.id,title:a.title,competencies:a.competencies||[],term,termChoice,activityDate:String(s.activityDate),period,homework:!!s.homework,showInSchedule:s.showInSchedule!==false,reportCardEnabled:!!s.reportCardEnabled,weight,maxScore,weightSource,...(aligned?{alignmentVersion:1,maximumSource}:{}),resultsVisible:!!s.resultsVisible,sourceMetadata:a.source_metadata?.mozaik||null,metadataOverrides:Array.isArray(a.source_metadata?.mozaikOverrides)?a.source_metadata.mozaikOverrides.filter((key:string)=>["reportCardEnabled","weight","resultsVisible","showInSchedule","homework"].includes(key)):[],competenceKind,competenceCode},results:rows,link:link?{activityId:link.activity_id||"",competenceCode:link.competence_code||""}:null};
   if(switched){payload.previousLink={activityId:switched.previousActivityId};payload.link=switched.activityId?{activityId:switched.activityId,competenceCode:''}:null;}
   const {data:active,error:activeError}=await client.from("school_mozaik_sync_jobs").select("id").eq("assignment_id",assignmentId).eq("group_code",groupCode).eq("status","claimed").maybeSingle();
   if(activeError)fail("Impossible de vérifier les lots en cours.",500);
@@ -98,7 +115,7 @@ async function prepare(client:any,body:any){
   const code=randomCode();const codeHash=await sha(code);const expiresAt=new Date(Date.now()+15*60*1000).toISOString();
   const{error}=await client.from("school_mozaik_sync_jobs").insert({code_hash:codeHash,assignment_id:assignmentId,group_code:groupCode,payload,status:"ready",expires_at:expiresAt,teacher_email:teacher.email});
   if(error)fail("Impossible de préparer la synchronisation.",500);
-  return{code,expiresAt,resultCount:rows.length,weightSourceAccepted:weightSource,...(aligned?{alignmentVersionAccepted:1,maximumSourceAccepted:maximumSource}:{}),minimumExtensionVersion:aligned?"1.3.54":"1.3.53",mode:payload.link?.activityId?"update":"create",...(switched?{destinationAccepted:switched}:{})}
+  return{code,expiresAt,resultCount:rows.length,termChoiceAccepted:termChoice,weightSourceAccepted:weightSource,...(aligned?{alignmentVersionAccepted:1,maximumSourceAccepted:maximumSource}:{}),minimumExtensionVersion:aligned?"1.3.54":"1.3.53",mode:payload.link?.activityId?"update":"create",...(switched?{destinationAccepted:switched}:{})}
 }
 async function claimJob(client:any,j:any){if(!j||j.status!=="ready"||new Date(j.expires_at).getTime()<=Date.now())fail("Aucune synchronisation prête ou le lot a expiré.",401);const claimToken=randomToken();const claimHash=await sha(claimToken);const{data,error}=await client.from("school_mozaik_sync_jobs").update({status:"claimed",claim_hash:claimHash,claimed_at:new Date().toISOString()}).eq("id",j.id).eq("status","ready").select("id").maybeSingle();if(error||!data)fail("Impossible de prendre en charge ce lot.",409);return{jobId:j.id,claimToken,payload:{...j.payload,checkpoint:j.checkpoint||null}}}
 async function claim(client:any,body:any){const code=String(body.code||"").trim().toUpperCase();if(!code)fail("Code manquant.");const h=await sha(code);const{data:j}=await client.from("school_mozaik_sync_jobs").select("id,payload,status,expires_at,checkpoint").eq("code_hash",h).maybeSingle();return await claimJob(client,j)}
@@ -123,10 +140,33 @@ async function reconcileStale(client:any,body:any){
  if(error)fail("Ce journal exige une vérification manuelle : création incertaine, groupe, élèves ou lien modifiés.",409);
  return {...data,...(data.mode==="reconcile"?{claimToken:token}:{})};
 }
+// Cardinal persists the initial/target pair before any PUT. Check against the
+// frozen decision, even if the browser still has an older page open.
+function validatePlannedTerm(job:any,value:any){
+ const initial=String(value.initial?.activity?.codeEtape??'').trim();
+ const target=String(value.target?.activity?.codeEtape??'').trim();
+ const choice=job.terms;
+ if(!choice){
+  // Allow an already started legacy write to finish its immutable journal.
+  if(job.activity && !job.confirmed && initial!==target)fail('Ancien lot sans choix d’étape. Reprends la préparation.',409);
+  return;
+ }
+ if((job.activity||null)!==choice.activityId || (job.activity && initial!==String(choice.expectedTerm??'')) ||
+    target!==String(job.target) || target!==String(choice.source==='mozaik'?choice.expectedTerm:choice.gestionTerm))
+  fail('L’étape Mozaïk a changé depuis la sélection. Relis les travaux avant de poursuivre.',409);
+}
 async function checkpoint(client:any,body:any){
  const value=body.checkpoint;
  if(!value||typeof value!=="object"||JSON.stringify(value).length>2000000)fail("Journal invalide.");
- const {data,error}=await client.rpc("cardinal_checkpoint_mozaik_job",{p_job_id:String(body.jobId||""),p_claim_hash:await sha(String(body.claimToken||"")),p_checkpoint:value});
+ const jobId=String(body.jobId||''),claimHash=await sha(String(body.claimToken||''));
+ if(value.phase==='planned'){
+  const {data:job,error:readError}=await client.from('school_mozaik_sync_jobs')
+   .select('terms:payload->assignment->termChoice,target:payload->assignment->>term,activity:payload->link->>activityId,confirmed:checkpoint->reviewConfirmed')
+   .eq('id',jobId).eq('claim_hash',claimHash).eq('status','claimed').maybeSingle();
+  if(readError||!job)fail('Impossible de vérifier l’étape du lot Mozaïk. Reprends la préparation.',409);
+  validatePlannedTerm(job,value);
+ }
+ const {data,error}=await client.rpc("cardinal_checkpoint_mozaik_job",{p_job_id:jobId,p_claim_hash:claimHash,p_checkpoint:value});
  if(error)fail("Le travail ou les données Mozaïk ont changé; reprends la préparation.",409);
  return {checkpoint:data};
 }

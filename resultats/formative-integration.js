@@ -164,7 +164,7 @@
             <div class="span2"><label class="field-label" for="formativeWorkTitle">Titre du travail</label><input id="formativeWorkTitle" class="input" type="text"></div>
             <div><label class="field-label" for="formativeCompetence">Compétence</label><select id="formativeCompetence" class="select"><option value="lecture">Lire</option><option value="ecriture">Écrire</option><option value="oral">Communiquer oralement</option></select></div>
             <div><label class="field-label" for="formativeType">Type</label><select id="formativeType" class="select"><option>SAÉ</option><option>Évaluation</option><option>Lecture</option><option>Test</option><option>Examen</option><option>Travail</option><option>Autre</option></select></div>
-            <div><label class="field-label" for="formativeWeight">Pondération (%)</label><input id="formativeWeight" class="input" type="number" min="0" max="100" step="0.1"></div>
+            <div><label class="field-label" for="formativeWeight">Pondération (%)</label><input id="formativeWeight" placeholder="À vérifier" class="input" type="number" min="0" max="100" step="0.1"></div>
             <div><label class="field-label" for="formativeTerm">Étape</label><select id="formativeTerm" class="select"><option value="">Choisir une étape…</option><option value="1">Étape 1</option><option value="2">Étape 2</option><option value="3">Étape 3</option></select>
               <small id="formativeTermInfo"></small>
               <label><input type="checkbox" id="formativeTermOnce"> Pour ce travail seulement</label></div>
@@ -264,7 +264,7 @@
       document.getElementById('formativeDate').value = today();
       document.getElementById('formativePeriod').value = '3';
       document.getElementById('formativeVisible').checked = false;
-      document.getElementById('formativeReportCard').checked = false;
+      document.getElementById('formativeReportCard').checked = currentImport?.reportCardEnabled??true;
       updateSelectedTotal();
     }
     setDestinationMode(a);
@@ -397,6 +397,7 @@
     const ids = ['formativeWorkTitle','formativeCompetence','formativeType','formativeWeight','formativeTerm','formativeDate','formativePeriod','formativeVisible','formativeReportCard'];
     ids.forEach(id => { document.getElementById(id).disabled = !!a; });
     setTermMode(a);
+    if(!a&&typeof currentImport?.reportCardEnabled==='boolean')document.getElementById('formativeReportCard').disabled=true;
     document.getElementById('formativeDestinationSummary').textContent = a
       ? `Maximum actuel : ${maxLabel(a.maxScore)} · Pondération conservée : ${a.weight === null || a.weight === undefined ? 'À compléter' : formatNumber(a.weight) + ' %'}. Les paramètres du travail sont conservés.`
       : `Nouveau travail du groupe ${frozenGroup}.`;
@@ -524,11 +525,25 @@
         if(revision!==importRevision)return;
         if(!fresh?.ok || !Array.isArray(fresh.payload?.hierarchy))throw new Error(fresh?.message || 'La source Formative doit être relue pour vérifier les sous-parties.');
         if(['formativeId','assignmentId','sectionId','groupCode'].some(key=>String(fresh.payload[key] || '')!==String(previous[key] || '')))throw new Error('La classe Formative ouverte a changé. Rouvre l’import depuis la bonne classe.');
-        if(token!==state.teacherToken || year!==state.schoolYear || yearRevision!==state.schoolYearRevision) return;
+        if(token!==state.teacherToken || year!==state.schoolYear || yearRevision!==state.schoolYearRevision || navigation!==state.navigationRevision) return;
         const oldTerm = String(previous.term??'').trim(), freshTerm = String(fresh.payload.term??'').trim();
         if (oldTerm && freshTerm && oldTerm!==freshTerm) throw new Error('Étapes sources contradictoires. Rouvre le fichier actualisé.');
         const explicit = freshTerm || oldTerm;
-        showImportModal({...fresh.payload,term:explicit||null},dest,false);
+        const oldBulletin=previous.reportCardEnabled,newBulletin=fresh.payload.reportCardEnabled;
+        if(!dest&&oldBulletin!=null&&newBulletin!=null&&oldBulletin!==newBulletin)
+          throw new Error('Portée au bulletin contradictoire. Rouvre la source actualisée.');
+        const bulletin=newBulletin??oldBulletin;
+        showImportModal({...fresh.payload,term:explicit||null,reportCardEnabled:bulletin},dest,false);
+        if(!dest){
+          document.getElementById('formativeReportCard').checked=bulletin??settings.reportCardEnabled;
+          document.getElementById('formativeWeight').value=settings.weight??'';
+          document.getElementById('formativeType').value=settings.activityType;
+          document.getElementById('formativeWorkTitle').value=settings.title;
+          document.getElementById('formativeCompetence').value=settings.competenceKind;
+          document.getElementById('formativeDate').value=settings.activityDate;
+          document.getElementById('formativePeriod').value=settings.period;
+          document.getElementById('formativeVisible').checked=settings.published;
+        }
         if (!dest && !explicit) {
           proposedTerm=String(settings.term); termApplied=true;
           document.getElementById('formativeTerm').value=proposedTerm;
@@ -547,8 +562,10 @@
       if (!confirming) {
         if (!result?.previewId || !result?.preview) throw new Error('Le serveur n’a pas fourni un aperçu valide.');
         if (!a && Number(result.preview.importedTerm)!==settings.term) throw new Error('Étape non confirmée par le serveur. Actualise Gestion.');
+        if(!a&&typeof result.preview.importedBulletin==='boolean'&&result.preview.importedBulletin!==settings.reportCardEnabled)
+          throw new Error('Portée au bulletin non confirmée. Actualise Gestion.');
         preparedPreview = {previewId:result.previewId,expiresAt:result.expiresAt};
-        renderPreview(result.preview); btn.textContent = 'Confirmer l’import'; stateEl.textContent = 'Étape '+settings.term+' — '+(a || sourceTerm() || termChoice.once ? 'Préférence inchangée.' : 'Ce choix sera retenu après confirmation.')+' Vérifie les changements avant de confirmer.';
+        renderPreview(result.preview); btn.textContent = 'Confirmer l’import'; stateEl.textContent = 'Étape '+settings.term+' · '+(settings.reportCardEnabled?'Porté au bulletin · '+(settings.weight==null?'Pondération à vérifier':settings.weight+' %'):'Non porté au bulletin')+' — '+(a || sourceTerm() || termChoice.once ? 'Préférence inchangée.' : 'Ce choix sera retenu après confirmation.')+' Vérifie les changements avant de confirmer.';
       } else {
         if (!result?.assignmentId) throw new Error('Le serveur n’a pas confirmé le travail importé.');
         confirmedImport = {result, payload:currentImport, revision, token, year, yearRevision, navigation};

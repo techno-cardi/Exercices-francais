@@ -11,13 +11,15 @@ function setup(published, resultsVisible) {
   function element(id) {
     if (!elements.has(id)) {
       const card = { style: {}, strong: { textContent: id === 'topPublishedToggle' ? 'Gestion' : 'Mozaïk' }, small: { textContent: '' }, querySelector(selector) { return selector === 'strong' ? this.strong : this.small; } };
-      elements.set(id, { value: '', checked: false, textContent: '', options: [], card, classList:{toggle(){}}, listeners: {}, closest: () => card, addEventListener(type, fn) { this.listeners[type] = fn; } });
+      elements.set(id, { value: '', checked: false, textContent: '', options: [{value:'Évaluation'}], card,
+        querySelector() {return this.options.find(o=>o.dataset?.existingType);},
+        append(option) {option.remove=()=>{this.options=this.options.filter(o=>o!==option);};this.options.push(option);}, classList:{toggle(){}}, listeners: {}, closest: () => card, addEventListener(type, fn) { this.listeners[type] = fn; } });
     }
     return elements.get(id);
   }
   const context = vm.createContext({
     $: element,
-    document: { getElementById: element, querySelectorAll: () => [] },
+    document: { createElement:()=>({dataset:{}}), getElementById: element, querySelectorAll: () => [] },
     state: { currentAssignment: { id: 'imported', title: 'Imported metadata', groups: ['32'], maxScore: 10, weight: null, published, resultsVisible }, detailGroup: '32' },
     window: {}, api() {}, renderGradeRows() {}, openAssignment() {}, sendToExtension() {},
     gradeValue() {}, validateMozaikGrades() {},
@@ -55,4 +57,19 @@ test('changing Gestion visibility preserves the Mozaïk control and payload', ()
   assert.equal(c.collectAssignment().resultsVisible, true);
   assert.notEqual(element('topMozaikVisibleToggle').card.style.display, 'none');
   assert.equal(element('topPublishedToggle').card.strong.textContent, 'Gestion');
+});
+
+test('opening a custom type keeps it without leaking it to the next work',()=>{
+  const {context:c,element}=setup(false,false);
+  Object.assign(c.state.currentAssignment,{activityType:'Observation en classe',term:1,reportCardEnabled:false,weight:0});
+  c.fillWorkPage();
+  const a=c.collectAssignment();
+  assert.equal(a.activityType,'Observation en classe');assert.equal(a.term,1);
+  assert.equal(a.reportCardEnabled,false);assert.equal(a.weight,0);
+  Object.assign(c.state.currentAssignment,{activityType:'Évaluation',term:2,reportCardEnabled:true,weight:null});
+  c.fillWorkPage();
+  assert.equal(element('editActivityType').options.length,1);
+  assert.equal(c.collectAssignment().activityType,'Évaluation');
+  assert.equal(c.collectAssignment().reportCardEnabled,true);
+  assert.match(element('editWeightNotice').textContent,/pondération/);
 });

@@ -75,3 +75,42 @@ test('a destination read failure never falls back to creating an activity',async
  const h=harness();h.window.CardinalGestionImports.chooseMozaikDestination=async()=>{throw new Error('Liste Mozaïk incomplète');};
  await h.window.testSync.runSync(h.el('syncMozaikBtn'));assert.equal(h.sent.length,0);assert.match(h.messages.join(' '),/incomplète/);
 });
+
+test('Gestion 2, Mozaïk 1: only an explicit selection sends 2, never a change to Gestion',async()=>{
+ for(const source of ['mozaik','gestion']){
+   const h=harness();
+   h.window.CardinalAssignmentActions.chooseMozaikParameterSources=async c=>{
+     assert.equal(c.gestionTerm,2);assert.equal(c.mozaikTerm,1);
+     return {termSource:source,weightSource:'gestion',maximumSource:'gestion',alignmentVersion:1};
+   };
+   await h.window.testSync.runSync(h.el('syncMozaikBtn'));
+   assert.equal(h.sent.length,2,h.messages.join(' '));
+   assert.equal(h.sent[0].reviewOnly,true);assert.equal(h.sent[1].confirmedReview,true);
+   assert.equal(h.sent[1].assignment.term,source==='gestion'?2:1);
+   assert.equal(h.state.currentAssignment.term,2);
+ }
+});
+test('stale destination or changed term in the native preview only permits a read',async()=>{
+ for(const field of ['activityBefore','activityAfter','activityId']){
+   const h=harness();
+   h.ctx.sendToExtension=async p=>{
+     h.sent.push(p);const response=h.inspection(p);
+     if(field==='activityId')response.activityId='wrong';else response.preview[field].codeEtape='3';
+     return response;
+   };
+   await h.window.testSync.runSync(h.el('syncMozaikBtn'));
+   assert.deepEqual(h.sent.map(s=>s.reviewOnly),[true]);assert.match(h.messages.join(' '),/étape/);
+   assert.ok(h.calls.some(c=>c.action==='cancelUnwritten'));
+ }
+});
+test('new destination takes Gestion term and unsupported server acknowledgement prevents claim',async()=>{
+ for(const old of [true,false]){
+   const h=harness();
+   h.window.CardinalGestionImports.getLastDestinationWeightInfo=()=>({assignmentId:'a',groupCode:'31',capturedAt:Date.now(),isNew:true,activityId:null,term:null});
+   h.window.CardinalAssignmentActions.chooseMozaikParameterSources=async()=>({termSource:'gestion',weightSource:'gestion',maximumSource:'gestion',alignmentVersion:1});
+   const original=h.ctx.api;h.ctx.api=async(e,p)=>{const out=await original(e,p);if(old&&p.action==='prepare')delete out.termChoiceAccepted;return out;};
+   await h.window.testSync.runSync(h.el('syncMozaikBtn'));
+   if(old){assert.equal(h.sent.length,0);assert.equal(h.calls.some(c=>c.action==='claim'),false);}
+   else{assert.equal(h.sent.length,2);assert.equal(h.sent[1].assignment.term,2);}
+ }
+});

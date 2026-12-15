@@ -75,16 +75,6 @@
     document.head.appendChild(style);
   }
 
-  function setTypeHidden() {
-    const select = document.getElementById('editActivityType');
-    const row = select?.parentElement;
-    if (!select || !row) return;
-    row.classList.add('cardinal-hidden-field');
-    // Le type n'est pas utilisé dans la synchro Mozaïk. On conserve toutefois
-    // la valeur existante en base pour compatibilité avec les anciens travaux.
-    if (isNewWork() && !select.value) select.value = 'Évaluation';
-  }
-
   function restoreTitleBlock(grid) {
     const top = document.getElementById('cardinalWorkTopRow');
     const title = document.getElementById('editTitle')?.parentElement;
@@ -149,7 +139,6 @@
   function optimizeWorkPage() {
     try {
       injectStyles();
-      setTypeHidden();
       markFullRows();
 
       const settings = document.getElementById('workSettings');

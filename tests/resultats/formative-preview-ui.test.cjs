@@ -92,7 +92,7 @@ test('a late extension pull cannot reopen an import after navigating away',async
  const h=harness();h.context.state.currentAssignment.formativeId='f1';const pulling=h.ui.pullCurrentAssignment();const request=h.window.lastRequest;h.context.state.currentAssignment={id:'a2',groups:['102']};h.context.state.dashboardGroup='102';h.listeners['cardinal-group-changed']({detail:{group:'102'}});h.listeners.message({source:h.window,origin:'http://local',data:{source:'cardinal-formative-extension',type:'FORMATIVE_EXTENSION_RESULT',requestId:request.requestId,result:{ok:true,payload:h.snapshot}}});await pulling;assert.equal(h.element('formativeImportDialog').open,false);assert.equal(h.calls.length,0);
 });
 test('new imports use the frozen current group and origin scale by default',async()=>{
- const h=harness();h.ui.showImportModal(h.snapshot);await h.ui.confirmImport();assert.equal(h.calls[0].scaleMode,'origin');assert.equal(h.calls[0].destinationAssignmentId,'');assert.deepEqual(Array.from(h.calls[0].settings.groups),['101']);
+ const h=harness();h.ui.showImportModal(h.snapshot);await h.ui.confirmImport();assert.equal(h.calls[0].settings.reportCardEnabled,true);assert.equal(h.calls[0].settings.weight,null);assert.equal(h.calls[0].scaleMode,'origin');assert.equal(h.calls[0].destinationAssignmentId,'');assert.deepEqual(Array.from(h.calls[0].settings.groups),['101']);
 });
 test('incomplete existing dates stay missing in preview settings',async()=>{
  const h=harness();h.context.state.teacherAssignments[0].activityDate=null;h.ui.showImportModal(h.snapshot,'a1');await h.ui.confirmImport();assert.equal(h.calls[0].settings.activityDate,null);
@@ -315,4 +315,27 @@ test('la relecture ne rétablit pas une association écartée au profit de Crée
  await work;await new Promise(setImmediate);await h.ui.confirmImport();
  assert.equal(h.element('formativeDestination').value,'');assert.equal(h.calls[0].destinationAssignmentId,'');
  assert.equal(h.calls[0].settings.term,3);assert.equal(h.calls[0].termChoice.once,true);
+});
+
+test('a new Formative work keeps an explicit No',async()=>{
+ const h=harness();h.ui.showImportModal({...h.snapshot,reportCardEnabled:false});await h.ui.confirmImport();
+ assert.equal(h.calls[0].settings.reportCardEnabled,false);
+});
+
+test('reloading an old Formative snapshot preserves false and the entered weight and rejects conflicting source values',async()=>{
+ for(const [previous,fresh] of [[false,undefined],[undefined,undefined],[undefined,false],[false,true]]){
+  const h=harness(),old={...h.snapshot,reportCardEnabled:previous};delete old.hierarchy;
+  h.ui.showImportModal(old);h.element('formativeWeight').value='15';
+  if(fresh!==false)h.element('formativeReportCard').checked=false;
+  const work=h.ui.confirmImport();const request=h.window.lastRequest;
+  h.listeners.message({source:h.window,origin:'http://local',data:{source:'cardinal-formative-extension',type:'FORMATIVE_EXTENSION_RESULT',requestId:request.requestId,result:{ok:true,payload:{...h.snapshot,reportCardEnabled:fresh}}}});await work;
+  if(previous===false&&fresh===true){
+    assert.match(h.element('formativeImportWarning').textContent,/contradictoire/);assert.equal(h.calls.length,0);
+  }else{
+    assert.equal(h.element('formativeReportCard').checked,false);
+    assert.equal(Number(h.element('formativeWeight').value),15);
+    await h.ui.confirmImport();assert.equal(h.calls[0].settings.reportCardEnabled,false);
+    assert.equal(h.calls[0].settings.weight,15);
+  }
+ }
 });

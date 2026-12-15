@@ -2,7 +2,7 @@ const{test}=require('node:test'),assert=require('node:assert/strict'),fs=require
 const {stripTypeScriptTypes}=require('node:module');
 const shared=fs.readFileSync('supabase/functions/_shared/school-years.ts','utf8').replace(/^export /gm,'');
 const source=stripTypeScriptTypes(shared+'\n'+fs.readFileSync('supabase/functions/mozaik-sync/index.ts','utf8').replace(/^import .*;\r?\n/gm,''));
-function load(){const context={TextEncoder,crypto,btoa,Date,console,Deno:{serve(){}},Response};vm.createContext(context);vm.runInContext(source+';globalThis.api={complete,competenceForSync,reconcileStale,cancelUnwritten,mozaikScope,resume,prepare,validateDestinationSwitch};',context);return context.api;}
+function load(){const context={TextEncoder,crypto,btoa,Date,console,Deno:{serve(){}},Response};vm.createContext(context);vm.runInContext(source+';globalThis.api={checkpoint,complete,competenceForSync,reconcileStale,cancelUnwritten,mozaikScope,resume,prepare,validateDestinationSwitch};',context);return context.api;}
 test('pre-write cancellation authenticates the teacher and uses the dedicated guarded RPC',async()=>{const calls=[];const c={rpc:async(name,args)=>{calls.push({name,args});return{data:{mode:'cancelled',jobId:'j'}}},from(table){return{select(){return this},eq(){return this},maybeSingle:async()=>({data:table==='school_teacher_sessions'?{teacher_email:'t',expires_at:'2099-01-01'}:{email:'t',active:true}})}}};const result=await load().cancelUnwritten(c,{teacherToken:'teacher',jobId:'j'});assert.equal(calls[0]?.name,'cardinal_cancel_unwritten_mozaik_job');assert.equal(calls[0]?.args.p_teacher,'t');assert.equal(result.mode,'cancelled')});
 function db(){const calls=[];return{calls,rpc:async(name,args)=>{calls.push({name,args});return{data:{success:true,syncedCount:1},error:null}},from(){return{select(){return this},eq(){return this},maybeSingle:async()=>({data:{id:'j',status:'claimed',claim_hash:require('node:crypto').createHash('sha256').update('secret').digest('hex')}}),update(){calls.push({legacy:true});return this},upsert(){calls.push({legacy:true});return this}}}};}
 test('success cannot finalize without re-read verification',async()=>{const c=db();await assert.rejects(()=>load().complete(c,{jobId:'j',claimToken:'secret',success:true,activityId:'a',syncedCount:1}),/vérifi|verification/i);assert.equal(c.calls.length,0)});
@@ -66,7 +66,7 @@ test('replacement and creation freeze the previous link without updating it duri
  for(const activityId of ['12a5792a-a167-4032-8507-03bad69f4877',null]){
   const h=annualPrepareHarness();Object.assign(h.tables.school_assignments[0],{revision:4,term:1,mozaik_period:3,activity_date:'2026-10-27',mozaik_competence_kind:'lecture',weight:30});
   h.tables.school_mozaik_links.push({assignment_id:'a',group_code:'31',activity_id:'old',competence_code:'old-code',school_year:'2026',school_id:'s',subject_id:'FR',mozaik_group_id:'s2026-matter-31'});
-  const out=await load().prepare(h.client,{...h.body,destination:{previousActivityId:'old',activityId}});
+  const out=await load().prepare(h.client,{...h.body,termChoice:{activityId,expectedTerm:activityId?2:null,gestionTerm:1,source:activityId?'mozaik':'gestion'},destination:{previousActivityId:'old',activityId}});
   const job=h.writes.find(x=>x.table==='school_mozaik_sync_jobs'&&x.insert).insert;
   assert.equal(job.payload.previousLink.activityId,'old');assert.equal(job.payload.link?.activityId||null,activityId);assert.equal(job.payload.assignment.competenceCode,'');
   assert.equal(out.mode,activityId?'update':'create');assert.equal(h.writes.some(x=>x.table==='school_mozaik_links'),false);
@@ -78,7 +78,7 @@ test('alignment prepare freezes both sources and canonical bases and acknowledge
  Object.assign(h.tables.school_assignments[0],{revision:4,term:1,mozaik_period:3,activity_date:'2026-11-13',mozaik_competence_kind:'lecture',weight:39,report_card_enabled:true});
  Object.assign(h.tables.school_results[0],{base_score:6,base_max:10,base_source:'formative'});
  h.tables.school_mozaik_links.push({assignment_id:'a',group_code:'31',activity_id:'remote'});
- const out=await load().prepare(h.client,{...h.body,weightSource:'mozaik',maximumSource:'mozaik',alignmentVersion:1});
+ const out=await load().prepare(h.client,{...h.body,termChoice:{activityId:'remote',source:'mozaik',expectedTerm:2,gestionTerm:1},weightSource:'mozaik',maximumSource:'mozaik',alignmentVersion:1});
  const p=h.writes.find(x=>x.insert)?.insert.payload;
  assert.equal(out.alignmentVersionAccepted,1);assert.equal(out.maximumSourceAccepted,'mozaik');
  assert.equal(p.assignment.alignmentVersion,1);assert.equal(p.assignment.maximumSource,'mozaik');
@@ -89,4 +89,53 @@ test('new alignment is explicit and cannot borrow a maximum from a nonexistent a
   const h=annualPrepareHarness();Object.assign(h.tables.school_assignments[0],{revision:4,term:1,mozaik_period:3,activity_date:'2026-11-13',mozaik_competence_kind:'lecture',weight:39,report_card_enabled:true});
   await assert.rejects(load().prepare(h.client,{...h.body,...body}),/maximum|alignement|activité/);assert.equal(h.writes.length,0);
  }
+});
+
+function termsFixture(){
+ const h=annualPrepareHarness();
+ Object.assign(h.tables.school_assignments[0],{term:2,revision:7,activity_date:'2026-12-10',mozaik_period:3,weight:25,report_card_enabled:true});
+ h.tables.school_mozaik_links=[{assignment_id:'a',group_code:'31',activity_id:'native'}];
+ const termChoice={source:'mozaik',gestionTerm:2,expectedTerm:1,activityId:'native'};
+ Object.assign(h.body,{termChoice,alignmentVersion:1,weightSource:'gestion',maximumSource:'gestion'});
+ return h;
+}
+test('choosing the term is independent of maximum and bulletin, and never moves Gestion',async()=>{
+ for(const source of ['gestion','mozaik']) for(const weightSource of ['gestion','mozaik']){
+  const h=termsFixture();h.body.termChoice.source=source;h.body.weightSource=weightSource;
+  const result=await load().prepare(h.client,h.body);
+  const a=h.writes.find(x=>x.insert).insert.payload.assignment;
+  assert.equal(a.term,source==='gestion'?2:1);
+  assert.deepEqual({...result.termChoiceAccepted},h.body.termChoice);
+  assert.equal(a.termChoice.gestionTerm,2);
+  assert.equal(h.tables.school_assignments[0].term,2);
+  assert.ok(h.writes.every(x=>x.table==='school_mozaik_sync_jobs'));
+ }
+});
+test('old clients, changed work, stale Gestion term and missing native term cannot implicitly move a work',async()=>{
+ for(const change of [null,{activityId:'wrong'},{gestionTerm:1},{expectedTerm:null},{expectedTerm:4},{source:'other'}]){
+  const h=termsFixture();
+  if(change)Object.assign(h.body.termChoice,change);else delete h.body.termChoice;
+  await assert.rejects(load().prepare(h.client,h.body),/étape/i);assert.equal(h.writes.length,0);
+ }
+ const h=termsFixture();Object.assign(h.body.termChoice,{source:'gestion',expectedTerm:null});
+ const result=await load().prepare(h.client,h.body);
+ assert.equal(result.termChoiceAccepted.source,'gestion');
+});
+test('checkpoint blocks a stale native term and altered target before any write',async()=>{
+ const job={terms:termsFixture().body.termChoice,target:'1',activity:'native',confirmed:false};
+ const h=termsFixture();
+ h.tables.school_mozaik_sync_jobs=[{...job,id:'job',claim_hash:require('node:crypto').createHash('sha256').update('abc').digest('hex'),status:'claimed'}];
+ let writes=0;h.client.rpc=async name=>{assert.equal(name,'cardinal_checkpoint_mozaik_job');writes++;return{data:{}};};
+ const send=(before,after,token='abc')=>load().checkpoint(h.client,{jobId:'job',claimToken:token,checkpoint:{phase:'planned',initial:{activity:{codeEtape:before}},target:{activity:{codeEtape:after}}}});
+ await assert.rejects(send(2,'1'),/étape/i);
+ await assert.rejects(send('1',2),/étape/i);
+ await assert.rejects(send('1',1,'other'),/étape/i);
+ assert.equal(writes,0);
+ await send(1,'1');assert.equal(writes,1);
+ const row=h.tables.school_mozaik_sync_jobs[0];
+ row.terms={...job.terms,source:'gestion'};row.target='2';
+ await send('1',2);assert.equal(writes,2);
+ row.terms=null;
+ await assert.rejects(send(1,2),/étape/i);assert.equal(writes,2);
+ row.confirmed=true;await send(1,2);assert.equal(writes,3);
 });

@@ -22,7 +22,7 @@
     if (!document.getElementById('cardinal-formative-integration')) {
       const script = document.createElement('script');
       script.id = 'cardinal-formative-integration';
-      script.src = 'formative-integration.js?v=1354r3';
+      script.src = 'formative-integration.js?v=1354r4';
       script.async = false;
       (document.body || document.documentElement).appendChild(script);
     }
@@ -66,7 +66,7 @@
     if (document.getElementById('cardinal-app-patch-v11') || window.__cardinalV11Installed) return;
     const script = document.createElement('script');
     script.id = 'cardinal-app-patch-v11';
-    script.src = 'app-patch-v11.js?v=1325';
+    script.src = 'app-patch-v11.js?v=1354r4';
     script.async = false;
     (document.body || document.documentElement).appendChild(script);
   }
@@ -75,7 +75,7 @@
     if (document.getElementById('cardinal-app-patch-v14') || window.__cardinalV14Installed) return;
     const script = document.createElement('script');
     script.id = 'cardinal-app-patch-v14';
-    script.src = 'app-patch-v14.js?v=1354';
+    script.src = 'app-patch-v14.js?v=1354r4';
     script.async = false;
     (document.body || document.documentElement).appendChild(script);
   }

@@ -54,7 +54,8 @@ export function createImportApi(deps:any) {
     if(before&&Number(before.assignment.max_score)!==preview.targetMaxScore&&preview.rows.some((r:any)=>r.action==='blocked'&&r.beforeGrade!==null))fail('Une ancienne note ne peut pas être remise à l’échelle. Vérifie les lignes concernées avant de changer le maximum.',409);
     let newAssignment=null;
     if(!before){
-      const cleaned=cleanAssignment({...body.settings,title:body.settings?.title||f.title||'Formative',groups:[group],maxScore:preview.targetMaxScore,importState:'ready'});
+      if(f.reportCardEnabled!=null&&typeof f.reportCardEnabled!=='boolean')fail('Portée au bulletin Formative invalide.',409);
+      const cleaned=cleanAssignment({...body.settings,reportCardEnabled:f.reportCardEnabled??body.settings?.reportCardEnabled,title:body.settings?.title||f.title||'Formative',groups:[group],maxScore:preview.targetMaxScore,importState:'ready'});
       newAssignment=cleanPatch(cleaned);
       if(scope)newAssignment.school_year=scope.year;
     }
@@ -63,7 +64,7 @@ export function createImportApi(deps:any) {
     const request={importTerm,formativeId:sourceLink.formative_id,formativeAssignmentId:sourceLink.formative_assignment_id,formativeSectionId:sourceLink.formative_section_id,groupCode:group,destinationAssignmentId:destination,selectedQuestionIds:body.selectedQuestionIds,scaleMode:preview.scaleMode};
     // The stored plan contains the authoritative writes; clients receive only
     // display rows and cannot submit a rewritten grade list at confirmation.
-    const display={...preview,importedTerm:newAssignment?.term??existing?.term};delete display.writes;
+    const display={...preview,importedTerm:newAssignment?.term??existing?.term,importedBulletin:newAssignment?.report_card_enabled??existing?.report_card_enabled};delete display.writes;
     return storePreview(db,teacher.email,'formative_import',request,plan,display);
   }
   async function formativeConfirm(db:any,token:string,body:any){

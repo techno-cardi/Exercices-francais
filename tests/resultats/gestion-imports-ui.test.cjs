@@ -8,7 +8,10 @@ function harness(){
  function el(id){if(!nodes.has(id))nodes.set(id,{id,innerHTML:'',textContent:'',disabled:false,open:false,value:'',dataset:{},addEventListener(t,f){this['on'+t]=f;},showModal(){this.open=true;},close(){this.open=false;this.onclose?.();}});return nodes.get(id);}
  const window={addEventListener(t,f){listeners[t]=f;},postMessage(m){this.sent=m;}};
  const state={teacherToken:'t',schoolYear:2026,extensionReady:true,extensionVersion:'1.3.24',dashboardGroup:'101',detailGroup:'101',navigationRevision:1,currentAssignment:{id:'old',groups:['101','102'],title:'Ancien'}};
- const context={window,state,document:{getElementById(id){return id==='gestionImportsDialog' ? nodes.get(id)||null : el(id);},createElement(){return el('gestionImportsDialog');},body:{appendChild(){}}},location:{origin:'https://local'},crypto:require('node:crypto').webcrypto,setTimeout(){return 1;},clearTimeout(){},TEACHER_ENDPOINT:'api',api:async(e,p)=>{if(p.action==='importTerm') return {term:2,year:2026};calls.push(p);const r=context.response;if(p.action==='mozaikPreview'&&p.selections&&r?.preview)r.preview.importedTerms=p.selections.map(item=>({id:item.activityId,term:item.onlyTerm||p.termChoice?.term}));if(p.action==='mozaikPreview'&&r?.preview&&!('links' in r.preview)){const links=(r.preview.rows||[]).filter(row=>row.assignmentId).map(row=>({assignmentId:row.assignmentId,activityId:row.activityId,groupCode:'101',schoolYear:'2026',schoolId:'s',subjectId:'f',mozaikGroupId:'g'}));return {...r,preview:{...r.preview,links}}}return r;},refreshTeacherData:async()=>{},openAssignment:async id=>opened.push(id),notify(){}};
+ const context={window,state,document:{getElementById(id){return id==='gestionImportsDialog' ? nodes.get(id)||null : el(id);},createElement(){return el('gestionImportsDialog');},body:{appendChild(){}}},location:{origin:'https://local'},crypto:require('node:crypto').webcrypto,setTimeout(){return 1;},clearTimeout(){},TEACHER_ENDPOINT:'api',api:async(e,p)=>{if(p.action==='importTerm') return {term:2,year:2026};calls.push(p);const r=context.response;if(p.action==='mozaikPreview'&&p.selections&&r?.preview){
+   r.preview.importedTerms=p.selections.map(item=>({id:item.activityId,term:item.onlyTerm||p.termChoice?.term}));
+   r.preview.importedSettings=p.selections.map(item=>({id:item.activityId,term:item.onlyTerm||p.termChoice?.term,activityType:item.onlyType||'Évaluation',reportCardEnabled:item.onlyBulletin??p.defaults?.reportCardEnabled,weight:null}));
+ }if(p.action==='mozaikPreview'&&r?.preview&&!('links' in r.preview)){const links=(r.preview.rows||[]).filter(row=>row.assignmentId).map(row=>({assignmentId:row.assignmentId,activityId:row.activityId,groupCode:'101',schoolYear:'2026',schoolId:'s',subjectId:'f',mozaikGroupId:'g'}));return {...r,preview:{...r.preview,links}}}return r;},refreshTeacherData:async()=>{},openAssignment:async id=>opened.push(id),notify(){}};
  const source=fs.readFileSync(path.join(__dirname,'../../resultats/gestion-imports.js'),'utf8').replace(/\}\)\(\);\s*$/,'window.testImports={submit,change};})();');
  vm.runInNewContext(source,context);
  return{context,window,state,el,listeners,calls,opened,ui:window.testImports};
@@ -181,9 +184,40 @@ test('Mozaïk, étape de lot, exception et verrou de confirmation',async()=>{
    return new Promise(res=>endConfirm=res);
  };
  const busy=h.ui.submit();assert.equal(h.el('gestionImportsContent').inert,true);
- endPreview({previewId:'p',preview:{importedTerms:[{id:'m',term:2},{id:'n',term:1},{id:'o',term:3}]}});await busy;
+ const terms=[{id:'m',term:2},{id:'n',term:1},{id:'o',term:3}];
+ endPreview({previewId:'p',preview:{importedTerms:terms,importedSettings:terms.map(t=>({...t,reportCardEnabled:true,activityType:'Évaluation'}))}});await busy;
  const summary=h.el('gestionImportsContent').innerHTML;
  assert.match(summary,/Étape 3 retenue/);assert.match(summary,/étape 1/);assert.match(summary,/étape 2/);
  const next=h.ui.submit();assert.equal(h.el('gestionImportsCancel').disabled,true);
  endConfirm({assignments:[]});await next;
+});
+
+test('Mozaïk presents the effective defaults and keeps explicit No, type and term locked',async()=>{
+ const h=harness();h.context.response={preview:{rows:[
+  {activityId:'a',title:'First',status:'missing',selectable:true,metadata:{term:'1',reportCardEnabled:false,activityType:'Dictée'}},
+  {activityId:'b',title:'Second',status:'missing',selectable:true,metadata:{term:null,reportCardEnabled:null,weight:null}}]}};
+ const promise=h.window.CardinalGestionImports.openMozaik();deliver(h,snapshot());await promise;
+ const html=h.el('gestionImportsContent').innerHTML;
+ assert.match(html,/Étape 1 · Mozaïk/);assert.match(html,/Non · Mozaïk/);assert.match(html,/Dictée · Mozaïk/);
+ assert.doesNotMatch(html,/data-only-(?:term|type|bulletin)="a"/);
+ assert.match(html,/Étape 2 · lot/);assert.match(html,/Oui · lot/);assert.match(html,/Pondération à vérifier/);
+ h.ui.change({target:{dataset:{batchTerm:''},value:'3'}});
+ h.ui.change({target:{dataset:{batchBulletin:''},value:'no'}});
+ const changed=h.el('gestionImportsContent').innerHTML;
+ assert.match(changed,/Étape 3 · lot/);assert.match(changed,/Non · lot/);assert.match(changed,/Étape 1 · Mozaïk/);
+});
+test('bulk action retains exceptions, shows the final settings and blocks a stale server',async()=>{
+ const h=harness();h.context.response={preview:{rows:[{activityId:'a',title:'New',status:'missing',selectable:true,metadata:{}}]}};
+ const promise=h.window.CardinalGestionImports.openMozaik();deliver(h,snapshot());await promise;
+ h.ui.change({target:{dataset:{onlyBulletin:'a'},value:'no'}});
+ h.ui.change({target:{dataset:{onlyType:'a'},value:'Test'}});
+ h.context.response={previewId:'p',preview:{}};
+ await h.el('gestionImportsAllMissing').onclick();
+ const request=h.calls.at(-1);
+ assert.equal(request.defaults.reportCardEnabled,true);assert.equal(request.selections[0].onlyBulletin,false);
+ assert.match(h.el('gestionImportsContent').innerHTML,/étape 2 · Test · Non porté au bulletin/);
+ h.el('editBatchTerms').onclick();
+ h.context.api=async()=>({previewId:'stale',preview:{importedTerms:[{id:'a',term:2}],importedSettings:[{id:'a',term:2,reportCardEnabled:true,activityType:'Test'}]}});
+ await h.ui.submit();assert.match(h.el('gestionImportsError').textContent,/bulletin/);
+ assert.equal(h.el('gestionImportsSubmit').textContent,'Prévisualiser');
 });

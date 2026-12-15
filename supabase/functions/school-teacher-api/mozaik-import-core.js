@@ -35,7 +35,7 @@
    metadata.title=text(metadata.title).slice(0,140);
    const linked=links.filter(l=>text(l.activityId)===activityId);
    const historical=(input.links||[]).filter(l=>text(l.activityId)===activityId&&text(l.groupCode)===scope.groupCode&&scopeKeys.some(k=>!text(l[k])));
-   const candidates=assignments.filter(a=>normalized(a.title)===normalized(metadata.title)&&metadata.title).map(a=>({id:a.id,title:a.title,activityDate:a.activity_date||null,term:a.term||null,maxScore:a.max_score??null}));
+   const candidates=assignments.filter(a=>normalized(a.title)===normalized(metadata.title)&&metadata.title).map(a=>({id:a.id,title:a.title,activityDate:a.activity_date||null,term:a.term||null,reportCardEnabled:a.report_card_enabled??null,activityType:a.activity_type??null,weight:a.weight??null,maxScore:a.max_score??null}));
    const exact=linked.length===1&&assignments.some(a=>a.id===linked[0].assignmentId);
    const status=historical.length?'ambiguous':linked.length?(exact?'linked':'ambiguous'):candidates.length>1?'ambiguous':candidates.length===1?'already_exists':'missing';
    counts[status]++;
@@ -74,6 +74,26 @@
      if(key==='activityDate'&&!/^\d{4}-\d{2}-\d{2}$/.test(value))continue;
      if(key==='competenceKind'&&!['lecture','ecriture','oral'].includes(value))continue;
      newAssignment[column]=value;
+    }
+    // Suggestions are limited to new works. The original metadata stays intact.
+    if(input.defaults){
+     const types=['Évaluation','SAÉ','Dictée','Lecture','Test','Examen','Travail','Autre'];
+     if(m.reportCardEnabled!=null && typeof m.reportCardEnabled!=='boolean')invalid('Porté au bulletin est illisible dans Mozaïk. Vérifie ce travail.');
+     if(m.reportCardEnabled==null){
+      const bulletin=selection.onlyBulletin??input.defaults.reportCardEnabled;
+      if(typeof bulletin!=='boolean')invalid('Choisis Oui ou Non pour la portée au bulletin.');
+      newAssignment.report_card_enabled=bulletin;
+     }
+     if(newAssignment.report_card_enabled && !text(m.weight) && text(selection.onlyWeight)){
+      const candidate=numeric(String(selection.onlyWeight).replace(',','.'));
+      if(candidate===null||candidate<0||candidate>100)invalid('Entre une pondération de 0 à 100 ou laisse la case vide.');
+      newAssignment.weight=candidate;
+     }
+     if(!text(m.activityType)){
+      const type=selection.onlyType??'Évaluation';
+      if(!types.includes(type))invalid('Type de travail invalide.');
+      newAssignment.activity_type=type;
+     }else if(typeof m.activityType!=='string')invalid('Type de travail Mozaïk illisible.');
     }
    }else invalid('Choisis créer ou associer pour chaque activité.');
    plans.push({assignmentId,beforeSnapshot,newAssignment,assignmentPatch,groupCode:scope.groupCode,writes:[],mozaikLink:{activity_id:id,group_code:scope.groupCode,school_year:scope.schoolYear,school_id:scope.schoolId,subject_id:scope.subjectId,mozaik_group_id:scope.mozaikGroupId,planning_id:m.planningId??null,competence_code:m.competenceCode??null},summary:{metadataOnly:true,activityId:id}});

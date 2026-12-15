@@ -122,3 +122,13 @@ test('Formative preserves departed historical notes instead of treating captured
  assert.equal(write.grade,50,'Historical 10/20 is preserved as 50/100; incoming 2/10 must not replace a departed pupil');
  assert.equal(write.feedback,'Conserver');assert.equal(write.visible,false);
 });
+
+test('Formative bulletin is preserved from the source or taken from the new-work form',async()=>{
+ for(const [value,input,expected] of [[false,true,false],[true,false,true],[undefined,true,true],[undefined,false,false]]){
+  const h=harness();
+  const result=await h.context.formativePreview(h.db,'token',{schoolYear:2026,formative:{...snapshot,reportCardEnabled:value},selectedQuestionIds:['q'],settings:{title:'Quiz',weight:null,reportCardEnabled:input},termChoice:{term:2,once:true}});
+  const work=h.operations[0].plan.newAssignment;
+  assert.equal(work.report_card_enabled,expected);assert.equal(work.weight,null);
+  assert.equal(result.preview.importedBulletin,expected);
+ }
+});

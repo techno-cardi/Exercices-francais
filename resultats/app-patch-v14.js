@@ -105,7 +105,7 @@
     if(response?.mode!=='cancelled') throw new Error('Ce lot a peut-être commencé à écrire. Utilise « Résoudre l’envoi interrompu » avant un nouvel envoi.');
   }
 
-  async function prepareJob(group, expectedCount, form, destination = null, weightSource = null, maximumSource = null) {
+  async function prepareJob(group, expectedCount, form, destination = null, weightSource = null, maximumSource = null, termChoice = null) {
     const settings = {
       term: Number(form.term || 1),
       activityDate: form.activityDate || (typeof today === 'function' ? today() : new Date().toISOString().slice(0, 10)),
@@ -124,7 +124,7 @@
       assignmentId: state.currentAssignment.id,
       groupCode: group,
       settings,
-      weightSource, maximumSource, alignmentVersion:1,
+      weightSource, maximumSource, alignmentVersion:1, termChoice,
       ...(destination ? {destination} : {})
     }), 10000, 'La préparation du lot Mozaïk');
 
@@ -134,6 +134,8 @@
     if (destination && (prepared.destinationAccepted?.previousActivityId !== destination.previousActivityId || prepared.destinationAccepted?.activityId !== destination.activityId))
       throw new Error('Le serveur n’a pas confirmé la destination choisie. Actualise Gestion des notes avant de réessayer.');
 
+    const sameDecision=decision=>decision && ['activityId','source','expectedTerm','gestionTerm'].every(key=>decision[key]===termChoice[key]);
+    if(!sameDecision(prepared.termChoiceAccepted)) throw new Error('Étape non confirmée par le serveur. Actualise Gestion. Aucune note envoyée.');
     const preparedCount = Number(prepared.resultCount || 0);
     if (preparedCount !== expectedCount) {
       throw new Error(`Le lot préparé contient ${preparedCount} note${preparedCount === 1 ? '' : 's'}, mais Gestion en attend ${expectedCount}. Rien n’a été envoyé.`);
@@ -144,6 +146,12 @@
       try { await cancelUnwrittenJob(claimed); }
       catch { throw new Error('La destination du lot diffère de ton choix. Aucune note envoyée; utilise « Résoudre l’envoi interrompu » pour libérer le lot.'); }
       throw new Error('La destination du lot diffère de ton choix. Aucune note n’a été envoyée et le lot a été annulé.');
+    }
+    const targetTerm=termChoice.source==='gestion'?termChoice.gestionTerm:termChoice.expectedTerm;
+    if(!sameDecision(claimed?.payload?.assignment?.termChoice) || claimed?.payload?.assignment?.term!==targetTerm ||
+       (claimed?.payload?.link?.activityId??null)!==termChoice.activityId){
+      try { await cancelUnwrittenJob(claimed); } catch {}
+      throw new Error('Le lot ne correspond pas à l’étape et à la destination choisies. Aucune note envoyée.');
     }
     if (claimed?.payload?.assignment?.alignmentVersion !== 1 || claimed?.payload?.assignment?.maximumSource !== maximumSource ||
         claimed?.payload?.assignment?.weightSource !== weightSource ||
@@ -243,7 +251,7 @@
 
       // Le choix n'est proposé que lors d'un NOUVEAU lot, jamais pour un lot
       // interrompu dont l'identité, les notes et la cible ont déjà été figées.
-      let weightSource = null, maximumSource = null;
+      let weightSource = null, maximumSource = null, termChoice = null;
       if (!resumeJobId && !recoveryJob) {
         const picker = window.CardinalAssignmentActions?.chooseMozaikParameterSources;
         if (typeof picker !== 'function') throw new Error('Le choix de pondération est indisponible. Actualise Gestion des notes avant un nouvel envoi.');
@@ -255,7 +263,14 @@
             Date.now()-Number(destinationInfo.capturedAt)>120000) {
           throw new Error('Le choix de destination Mozaïk n’est plus fiable. Actualise Gestion des notes et recommence.');
         }
+        const rawTerm=String(destinationInfo.term??'').trim();
+        const expectedTerm=rawTerm===''?null:Number(rawTerm);
+        const gestionTerm=Number(current.term);
+        if(![1,2,3].includes(gestionTerm) || (rawTerm!==''&&!/^[123]$/.test(rawTerm)) ||
+           (destinationInfo.isNew?destinationInfo.activityId!==null||expectedTerm!==null:!destinationInfo.activityId))
+          throw new Error('Étape ou destination illisible. Recharge les travaux avant l’envoi.');
         const selection = await picker({
+          gestionTerm,mozaikTerm:expectedTerm,
           groupCode: group,
           title: state.currentAssignment?.title || '',
           gestionWeight: current.weight,
@@ -272,6 +287,9 @@
           pushMozaikStage('Envoi annulé avant la préparation.', 0, 'cancelled');
           return;
         }
+        if(!['gestion','mozaik'].includes(selection.termSource) || (selection.termSource==='mozaik'&&expectedTerm===null))
+          throw new Error('Choisis une étape valide pour Mozaïk.');
+        termChoice={activityId:destinationInfo.activityId,source:selection.termSource,expectedTerm,gestionTerm};
         weightSource=selection.weightSource;maximumSource=selection.maximumSource;
         if (selection.alignmentVersion!==1 || !['gestion','mozaik'].includes(weightSource) || !['gestion','mozaik'].includes(maximumSource)) throw new Error('Choix de paramètres invalide.');
       }
@@ -288,7 +306,7 @@
       try {
         job = recoveryJob || (resumeJobId
           ? await withTimeout(api(SYNC_ENDPOINT,{action:'resume',teacherToken:state.teacherToken,jobId:resumeJobId}),10000,'La reprise du lot Mozaïk')
-          : await prepareJob(group, expectedCount, form, destination, weightSource, maximumSource));
+          : await prepareJob(group, expectedCount, form, destination, weightSource, maximumSource, termChoice));
         if (String(job?.payload?.assignment?.id) !== context.assignmentId ||
             String(job?.payload?.group?.code) !== context.group || !Array.isArray(job?.payload?.results)) {
           throw new Error('Le journal repris ne correspond pas au travail ou au groupe affiché. Aucune note envoyée.');
@@ -317,7 +335,17 @@
         throw new Error('L’extension ne confirme pas la source de pondération du lot. Recharge la version compatible de Cardinal. Aucune note envoyée.');
       }
       if(job.payload.assignment.alignmentVersion===1 && (inspected.alignmentVersion!==1 || inspected.maximumSource!==job.payload.assignment.maximumSource || !inspected.preview.gestionAfter))throw new Error('L’extension ne confirme pas le maximum et l’alignement des deux systèmes. Aucune note envoyée.');
-      const approved=await window.CardinalAssignmentActions.reviewMozaik(inspected.preview,{groupCode:job.payload.group.code,title:job.payload.assignment.title,reconcilingStale:job.payload.reconcilingStale===true,weightSource:job.payload.assignment?.weightSource||weightSource});
+      const choice=job.payload.assignment.termChoice;
+      const before=String(inspected.preview.activityBefore?.codeEtape??'').trim();
+      const after=String(inspected.preview.activityAfter?.codeEtape??'').trim();
+      if(choice){
+        if((choice.activityId && (String(inspected.activityId)!==choice.activityId || !inspected.preview.activityBefore || before!==String(choice.expectedTerm??''))) ||
+           after!==String(job.payload.assignment.term) || after!==String(choice.source==='gestion'?choice.gestionTerm:choice.expectedTerm))
+          throw new Error('L’étape de l’aperçu ne correspond plus au choix. Reprends la préparation avant tout envoi.');
+      }else if(prewriteCheckpoint && inspected.preview.activityBefore && before!==after){
+        throw new Error('Ancien lot sans choix d’étape. Reprends la préparation avant tout envoi.');
+      }
+      const approved=await window.CardinalAssignmentActions.reviewMozaik(inspected.preview,{gestionTerm:choice?.gestionTerm,groupCode:job.payload.group.code,title:job.payload.assignment.title,reconcilingStale:job.payload.reconcilingStale===true,weightSource:job.payload.assignment?.weightSource||weightSource});
       if (!approved) {
         if (prewriteCheckpoint && !recoveryJob) {
           await cancelUnwrittenJob(job);job=null;

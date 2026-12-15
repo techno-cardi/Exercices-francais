@@ -148,3 +148,16 @@ test('alignment refuses invalid remote maximum rather than inventing a scale',as
   assert.equal(s.updates,0);assert.equal(s.writes.length,0);
  }
 });
+
+test('native review, persisted target and verified activity respect the selected term independently of weight',async()=>{
+ for(const term of [1,2]){
+  const s=setup();
+  Object.assign(s.payload.assignment,{term,termChoice:{source:term===1?'mozaik':'gestion',gestionTerm:2,expectedTerm:1,activityId:'activity-1'},weightSource:'mozaik',maximumSource:'gestion',alignmentVersion:1});
+  s.payload.reviewOnly=true;
+  const review=await s.run();
+  assert.equal(review.success,true,review.message);assert.equal(review.preview.activityBefore.codeEtape,'1');
+  assert.equal(review.preview.activityAfter.codeEtape,String(term));assert.equal(s.updates,0);assert.equal(s.writes.length,0);
+  Object.assign(s.payload,{checkpoint:review.checkpoint,reviewOnly:false});
+  const result=await s.run();assert.equal(result.success,true,result.message);assert.equal(result.verified,true);assert.equal(s.activity.codeEtape,String(term));
+ }
+});

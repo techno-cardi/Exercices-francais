@@ -41,7 +41,7 @@ export function createMozaikImportApi(deps:any){
    }
   }
   let preview:any;
-  try{preview=core.buildMetadataPreview({scope:body.scope,activities:body.activities,complete:body.complete,selections:body.selections,assignments,links,snapshots});}
+  try{preview=core.buildMetadataPreview({scope:body.scope,activities:body.activities,complete:body.complete,selections:body.selections,defaults:body.defaults,assignments,links,snapshots});}
   catch(error){fail(error instanceof Error?error.message:'Métadonnées Mozaïk invalides.',409);}
   const {plans,...display}=preview;
   // The catalog may omit a deleted activity or classify a legacy link as
@@ -58,6 +58,10 @@ export function createMozaikImportApi(deps:any){
     return {assignment:p.newAssignment,source:(raw.get(id) as any)?.term,only:exceptions.get(id)};
   }),context?.year,body.termChoice,fail);
   display.importedTerms=plans.map((p:any)=>({id:p.mozaikLink.activity_id,term:p.newAssignment?.term??p.beforeSnapshot?.assignment?.term}));
+  display.importedSettings=plans.map((p:any)=>{
+    const a=p.newAssignment??p.beforeSnapshot.assignment;
+    return {id:p.mozaikLink.activity_id,term:a.term,reportCardEnabled:a.report_card_enabled??null,activityType:a.activity_type??null,weight:a.weight??null};
+  });
   const request={importTerm,scope:preview.scope,selections:plans.map((p:any)=>({activityId:p.mozaikLink.activity_id,assignmentId:p.assignmentId,mode:p.assignmentId?'associate':'create'}))};
   const {error}=await db.from('school_assignment_operations').insert({id,teacher_email:teacher.email,kind:'mozaik_metadata',request,plan:{items:plans,scope:preview.scope},status:'preview',expires_at:expiresAt});
   if(error)fail('Impossible de préparer l’import des travaux. Aucune donnée n’a été modifiée.',503);

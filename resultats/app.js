@@ -549,6 +549,9 @@ function assignmentCards(list) {
         <h3>${esc(a.title)}</h3>
         <div class="assignment-meta">
           <span class="pill">${competenceLabel(a.competenceKind)}</span>
+          <span class="pill gray">Étape ${a.term || "à choisir"}</span>
+          <span class="pill gray">${a.reportCardEnabled === false ? "Non porté au bulletin" : a.reportCardEnabled === true ? "Porté au bulletin" : "Bulletin à vérifier"}</span>
+          ${a.reportCardEnabled && a.weight == null ? '<span class="pill amber">Pondération à vérifier</span>' : ""}
           ${a.weight !== null ? `<span class="pill gray">${formatNumber(a.weight)} %</span>` : ""}
           <span class="pill ${a.mozaikSyncStatus === "synced" ? "green" : a.mozaikSyncStatus === "dirty" ? "amber" : a.mozaikSyncStatus === "error" ? "red" : "gray"}">${a.mozaikSyncStatus === "synced" ? "Mozaïk synchronisé" : a.mozaikSyncStatus === "dirty" ? "Modifié" : a.mozaikSyncStatus === "error" ? "Erreur Mozaïk" : "Non synchronisé"}</span>
         </div>
@@ -599,7 +602,15 @@ async function newAssignment() {
   if (state.yearContext && !state.yearContext.isActive) { notify('Crée les nouveaux travaux dans l’année active.', 'error'); return false; }
   const activeGroups = activeAssignmentGroups();
   if (!activeGroups.length) { notify('Aucun groupe actif. Charge une liste d’élèves avant de créer un travail.', 'error'); return false; }
-  state.navigationRevision = (state.navigationRevision || 0) + 1;
+  const revision = state.navigationRevision = (state.navigationRevision || 0) + 1;
+  const {schoolYear,teacherToken,dashboardGroup}=state;
+  let proposedTerm=null;
+  try {
+    const preference=await api(TEACHER_ENDPOINT,{action:'importTerm',token:teacherToken,schoolYear});
+    if(Number(preference.year)===Number(schoolYear)&&[1,2,3].includes(preference.term)) proposedTerm=preference.term;
+  } catch { /* Leave the choice open when no preference can be verified. */ }
+  if (revision!==state.navigationRevision || teacherToken!==state.teacherToken ||
+      dashboardGroup!==state.dashboardGroup || schoolYear!==state.schoolYear) return false;
   state.creationOperationId = crypto.randomUUID();
   state.currentAssignment = {
     id: null,
@@ -614,10 +625,10 @@ async function newAssignment() {
     groups: [activeGroups.includes(state.dashboardGroup) ? state.dashboardGroup : activeGroups[0]],
     published: false,
     instructions: "",
-    term: Number(state.dashboardTerm || 1),
+    term: proposedTerm,
     activityDate: today(),
     activityType: "Évaluation",
-    reportCardEnabled: false,
+    reportCardEnabled: true,
     resultsVisible: false,
     showInSchedule: true,
     homework: false,
@@ -628,6 +639,7 @@ async function newAssignment() {
   state.detailGroup = state.currentAssignment.groups[0];
   setTeacherSection("detail");
   fillWorkPage();
+  $("workSettings").open = true;
   renderGradeRows();
   $("syncMozaikBtn").disabled = true;
 }
@@ -682,22 +694,30 @@ function fillWorkPage() {
   }
   $("failureThreshold").value = String(state.passingThreshold ?? 60);
   $("workTitle").textContent = a.title;
-  $("workMeta").innerHTML = `<span class="pill">${competenceLabel(a.competenceKind)}</span><span class="pill gray">Étape ${a.term || 1}</span>${a.weight !== null ? `<span class="pill gray">${formatNumber(a.weight)} %</span>` : ""}<span class="pill gray">${a.maxScore > 0 ? `Note sur ${formatNumber(a.maxScore)}` : 'Maximum à compléter'}</span>`;
   $("splitAssignmentBtn")?.classList.toggle('hidden', !a.id || a.groups.length < 2);
   $("saveAssignmentBtn").disabled = !!a.id && a.groups.length > 1;
   $("detailGroupSelect").innerHTML = a.groups.map(g => `<option value="${g}">Groupe ${g}</option>`).join("");
   $("detailGroupSelect").value = state.detailGroup || a.groups[0] || "";
   $("editTitle").value = a.title || "";
   $("editCompetenceKind").value = a.competenceKind || "lecture";
-  $("editActivityType").value = [...$("editActivityType").options].some(o => o.value === a.activityType) ? a.activityType : "Autre";
+  const typeSelect=$("editActivityType");
+  typeSelect.querySelector('option[data-existing-type]')?.remove();
+  const type=a.activityType||'Évaluation';
+  if(![...typeSelect.options].some(option=>option.value===type)){
+    const option=document.createElement('option');
+    option.dataset.existingType='1';option.value=type;option.textContent=type;
+    typeSelect.append(option);
+  }
+  typeSelect.value=type;
   $("editMaxScore").value = a.maxScore ?? "";
   $("editWeight").value = a.weight ?? "";
-  $("editTerm").value = String(a.term || 1);
+  $("editTerm").value = String(a.term ?? "");
   $("editActivityDate").value = a.activityDate || "";
   $("editPeriod").value = a.period || 3;
   $("topPublishedToggle").checked = !!a.published;
   $("topMozaikVisibleToggle").checked = !!a.resultsVisible;
   $("editReportCard").checked = !!a.reportCardEnabled;
+  updateWorkSummary();
   $("editShowSchedule").checked = a.showInSchedule !== false;
   $("editHomework").checked = !!a.homework;
   $("editInstructions").value = a.instructions || "";
@@ -710,6 +730,23 @@ function fillWorkPage() {
   window.CardinalSchoolYears?.applyAssignmentAccess(a);
 }
 
+function updateWorkSummary(){
+  const bulletin=$('editReportCard').checked;
+  const weight=$('editWeight').value;
+  const term=$('editTerm').value;
+  const max=Number($('editMaxScore').value);
+  const check=bulletin && weight==='';
+  const pill=(text,style='gray')=>'<span class="pill '+style+'">'+esc(text)+'</span>';
+  $('workMeta').innerHTML=pill(competenceLabel($('editCompetenceKind').value),'')+
+    pill('Étape '+(term||'à choisir'))+pill($('editActivityType').value)+
+    pill(bulletin?'Porté au bulletin':'Non porté au bulletin')+
+    (check?pill('Pondération à vérifier','amber'):weight!==''?pill(formatNumber(Number(weight))+' %'):'')+
+    pill(max>0?'Note sur '+formatNumber(max):'Maximum à compléter');
+  $('editWeightNotice').textContent=check?'Vérifie la pondération avant l’envoi à Mozaïk.':'';
+}
+for(const id of ['editReportCard','editWeight','editTerm','editActivityType','editMaxScore','editCompetenceKind']){
+  $(id).addEventListener('input',updateWorkSummary);
+}
 function collectAssignment() {
   const kind = $("editCompetenceKind").value;
   return {
@@ -739,6 +776,7 @@ let assignmentSaveError = null;
 async function saveAssignmentSettings({ quiet = false } = {}) {
   if (assignmentSavePromise) return assignmentSavePromise;
   const payload = collectAssignment();
+  if (payload.term===0) throw new Error('Choisis une étape pour le travail.');
   if (!payload.id) state.creationOperationId ||= crypto.randomUUID();
   const operationId = payload.id ? undefined : state.creationOperationId;
   assignmentSaveError = null;

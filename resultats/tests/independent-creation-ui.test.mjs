@@ -41,3 +41,18 @@ test('page exposes distinct Gestion and Mozaik visibility cards',()=>{
  assert.match(html,/Visibilité dans Gestion/);assert.match(html,/Visibilité dans Mozaïk/);
  assert.doesNotMatch(html,/<input[^>]*type="hidden"[^>]*id="topMozaikVisibleToggle"/);
 });
+
+test('a manual creation uses the confirmed yearly preference, never the dashboard or stale context',async()=>{
+ for(const [year,term,expected] of [[2026,2,2],[2026,3,3],[2025,3,null],[2026,4,null],[2026,null,null]]){
+   const h=harness();Object.assign(h.state,{schoolYear:2026,dashboardTerm:'1'});
+   h.ctx.api=async(_,body)=>{assert.equal(body.action,'importTerm');assert.equal(body.schoolYear,2026);return{year,term}};
+   vm.runInContext(fn('newAssignment'),h.ctx);await h.ctx.newAssignment();
+   const a=h.state.currentAssignment;
+   assert.equal(a.term,expected);assert.equal(a.reportCardEnabled,true);assert.equal(a.weight,null);assert.equal(a.published,false);
+   assert.equal(h.get('workSettings').open,true);
+ }
+ const h=harness();h.state.currentAssignment={id:'initial'};
+ h.ctx.api=async()=>{h.state.navigationRevision++;return{year:2026,term:2}};
+ vm.runInContext(fn('newAssignment'),h.ctx);assert.equal(await h.ctx.newAssignment(),false);
+ assert.equal(h.state.currentAssignment.id,'initial');
+});

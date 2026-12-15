@@ -113,22 +113,38 @@
       const title=document.createElement('h2');title.textContent='Choisir les paramètres à harmoniser';head.append(title);
       const body=document.createElement('div');body.className='formative-dialog-body';
       const info=document.createElement('p');info.textContent=`Groupe ${context.groupCode||'—'} · ${context.title||'Travail'}`;body.append(info);
-      const explanation=document.createElement('p');explanation.textContent='Choisis séparément la référence pour la pondération et le maximum. Après confirmation et vérification de l’envoi, Gestion des notes et Mozaïk utiliseront les mêmes valeurs.';body.append(explanation);
+      const explanation=document.createElement('p');explanation.textContent='L’étape de Gestion reste inchangée. Après l’envoi, les deux systèmes partageront la pondération, la portée au bulletin et le maximum choisis.';body.append(explanation);
       const format=(v,suffix)=>v===null||v===undefined||v===''?'à vérifier':`${v}${suffix}`;
-      const weight=(value,bulletin)=>bulletin===false?'Non porté au bulletin':format(value,' %');
+      const weight=(value,bulletin)=>bulletin===false?'Non porté au bulletin':bulletin===true?'Porté au bulletin · '+format(value,' %'):'Portée au bulletin à vérifier';
       const groups=[
         {key:'weight',label:'Pondération et portée au bulletin',gestion:weight(context.gestionWeight,context.gestionReportCard),mozaik:weight(context.mozaikWeight,context.mozaikReportCard)},
         {key:'maximum',label:'Maximum de points',gestion:format(context.gestionMaxScore,' points'),mozaik:format(context.mozaikMaxScore,' points')}
       ];
       const form=document.createElement('div');form.style.cssText='display:grid;gap:16px';
-      for(const group of groups){
+      const conflict=!context.isNew&&context.mozaikTerm!==context.gestionTerm;
+      if(conflict){
+        groups.push({key:'term',label:'Étape dans Mozaïk après l’envoi',gestion:'Étape '+context.gestionTerm,mozaik:context.mozaikTerm?'Étape '+context.mozaikTerm:'Étape manquante'});
+      }else{
+        const term=document.createElement('p');
+        term.className='gestion-term-notice';
+        term.textContent='Étape '+context.gestionTerm+(context.isNew?' pour le nouveau travail dans Mozaïk':' conservée dans les deux systèmes');
+        body.append(term);
+      }
+      for(const group of [...groups].reverse()){
         const fieldset=document.createElement('fieldset');fieldset.style.cssText='border:1px solid #ccd5e2;border-radius:10px;padding:14px';
         const legend=document.createElement('legend');legend.textContent=group.label;legend.style.fontWeight='700';fieldset.append(legend);
-        for(const source of ['gestion','mozaik']){
+        for(const source of (group.key==='term'?['mozaik','gestion']:['gestion','mozaik'])){
           const row=document.createElement('label');row.style.cssText='display:flex;align-items:center;gap:12px;padding:10px;cursor:pointer';
           const input=document.createElement('input');input.type='radio';input.name=`cardinal-${group.key}-source`;input.value=source;
           if(source==='mozaik'&&context.isNew){input.disabled=true;row.style.opacity='.55';}
           const label=document.createElement('span');label.textContent=source==='gestion'?`Utiliser Gestion : ${group.gestion}`:`Utiliser Mozaïk : ${context.isNew?'nouveau travail, valeur indisponible':group.mozaik}`;
+          if(group.key==='term'){
+            if(source==='mozaik'){
+              input.checked=!!context.mozaikTerm;
+              input.disabled=!context.mozaikTerm;
+              label.textContent=context.mozaikTerm?'Conserver l’étape '+context.mozaikTerm+' de Mozaïk':'Aucune étape dans Mozaïk';
+            }else label.textContent='Passer à l’étape '+context.gestionTerm+' de Gestion';
+          }else if(context.isNew&&source==='gestion')input.checked=true;
           row.append(input,label);fieldset.append(row);
         }
         form.append(fieldset);
@@ -139,10 +155,25 @@
       const actions=document.createElement('div');actions.className='dialog-actions';
       const cancel=document.createElement('button');cancel.type='button';cancel.className='btn';cancel.textContent='Annuler';
       const next=document.createElement('button');next.type='button';next.className='btn btn-primary';next.textContent='Vérifier l’aperçu';next.disabled=true;
-      const selected=()=>({weightSource:form.querySelector('input[name="cardinal-weight-source"]:checked')?.value,maximumSource:form.querySelector('input[name="cardinal-maximum-source"]:checked')?.value});
-      form.addEventListener('change',()=>{const s=selected();next.disabled=!s.weightSource||!s.maximumSource;summary.textContent=next.disabled?'Choisis une référence pour chacun des deux paramètres.':`Après l’envoi : ${groups[0][s.weightSource]} · ${groups[1][s.maximumSource]} dans les deux systèmes.`;});
+      const selected=()=>({
+        weightSource:form.querySelector('input[name="cardinal-weight-source"]:checked')?.value,
+        maximumSource:form.querySelector('input[name="cardinal-maximum-source"]:checked')?.value,
+        termSource:conflict?form.querySelector('input[name="cardinal-term-source"]:checked')?.value:context.isNew?'gestion':'mozaik'
+      });
+      const update=()=>{
+        const s=selected();
+        const missing=s.weightSource==='gestion'&&context.gestionReportCard===true&&
+          (context.gestionWeight==null||String(context.gestionWeight).trim()==='');
+        next.disabled=missing||!s.weightSource||!s.maximumSource||!s.termSource;
+        summary.classList.toggle('gestion-weight-warning',missing);
+        summary.textContent=missing?'Pondération manquante. Complète le travail dans Gestion avant l’envoi.'+(context.isNew?'':' Tu peux aussi choisir la pondération de Mozaïk.'):
+          next.disabled?'Choisis la référence pour chaque paramètre.':
+          'Mozaïk · Étape '+(s.termSource==='mozaik'?context.mozaikTerm:context.gestionTerm)+' · '+groups[0][s.weightSource]+' · '+groups[1][s.maximumSource];
+      };
+      form.addEventListener('change',update);
+      update();
       const finish=value=>{active=null;dialog.close();dialog.remove();resolve(value);};
-      cancel.onclick=()=>finish(null);next.onclick=()=>{const s=selected();if(s.weightSource&&s.maximumSource)finish({...s,alignmentVersion:1});};
+      cancel.onclick=()=>finish(null);next.onclick=()=>{const s=selected();if(!next.disabled&&s.weightSource&&s.maximumSource&&s.termSource)finish({...s,alignmentVersion:1});};
       dialog.addEventListener('cancel',e=>{e.preventDefault();finish(null);});
       actions.append(cancel,next);dialog.append(head,body,actions);document.body.append(dialog);active=dialog;dialog.showModal();
     });
@@ -159,6 +190,26 @@
       const note=document.createElement('p');note.textContent=`Groupe ${context.groupCode || ''} · ${context.title || ''}`;body.append(note);
       if(stale){const warning=document.createElement('p');warning.className='alert';warning.textContent='Gestion a changé depuis cet envoi. Cette reprise termine le lot précédent pour rétablir un état cohérent dans Mozaïk. Les changements plus récents resteront à envoyer ensuite.';body.append(warning);}
       const before=preview.activityBefore || {},after=preview.activityAfter || {};
+      const from=String(before.codeEtape??'').trim(),to=String(after.codeEtape??'').trim();
+      const changeTerm=!!preview.activityBefore && from!==to;
+      let approval=null;
+      if(to){
+        const notice=document.createElement('div');notice.className='gestion-term-notice';
+        const status=document.createElement('strong');
+        status.textContent=changeTerm?'Changement dans Mozaïk · '+(from?'Étape '+from:'Sans étape')+' → étape '+to:
+          'Mozaïk · Étape '+to+(preview.activityBefore?' conservée':' à la création');
+        notice.append(status);
+        if(context.gestionTerm){
+          const local=document.createElement('p');local.textContent=(stale?'Ancien lot de Gestion · Étape ':'Gestion reste à l’étape ')+context.gestionTerm+'.';notice.append(local);
+        }
+        if(changeTerm){
+          const label=document.createElement('label');
+          approval=document.createElement('input');approval.type='checkbox';
+          label.append(approval,' Je confirme le passage à l’étape '+to+' dans Mozaïk.');
+          notice.append(label);notice.classList.add('gestion-term-change');
+        }
+        body.append(notice);
+      }
       if(context.weightSource === 'mozaik' && !preview.gestionAfter) {
         const info=document.createElement('p');info.className='hint';
         info.textContent='Source de la pondération : Mozaïk. La pondération de Gestion n’est pas remplacée.';
@@ -171,7 +222,7 @@
       if(preview.gestionAfter){
         const old=preview.gestionBefore||{},aligned=preview.gestionAfter;
         const label=(v,field)=>v===true?'Oui':v===false?'Non':v===null&&field==='Pondération'?'Sans pondération':v==null?'À vérifier':String(v)+(field==='Pondération'?' %':field==='Maximum'?' points':'');
-        const heading=document.createElement('h3');heading.textContent=stale?'Paramètres de l’ancien lot à terminer dans Mozaïk':'Paramètres après confirmation : identiques dans les deux systèmes';body.append(heading);
+        const heading=document.createElement('h3');heading.textContent=stale?'Paramètres de l’ancien lot à terminer dans Mozaïk':'Pondération, maximum et bulletin après confirmation';body.append(heading);
         const table=document.createElement('table');table.className='grade-table';
         const header=document.createElement('tr');for(const text of ['Paramètre',stale?'Gestion dans l’ancien lot':'Gestion actuellement','Mozaïk actuellement',stale?'Cible de l’ancien lot':'Valeur retenue']){const th=document.createElement('th');th.textContent=text;header.append(th);}table.append(header);
         for(const values of [
@@ -187,7 +238,7 @@
         ? `Destination Mozaïk : ${before.titre || 'Travail sans titre'} · Période ${before.periode ?? 'à compléter'}`
         : `Destination Mozaïk : nouveau travail « ${after.titre || context.title || 'sans titre'} »`;
       body.append(destination);
-      const fields=[['Titre',before.titre,after.titre],['Maximum',before.parametresEvaluation?.noteMaximale,after.parametresEvaluation?.noteMaximale],['Pondération',before.parametresEvaluation?.ponderation,after.parametresEvaluation?.ponderation],['Portée au bulletin',before.parametresEvaluation?.porteeAuBulletin,after.parametresEvaluation?.porteeAuBulletin],['Compétence',before.parametresEvaluation?.competence,after.parametresEvaluation?.competence],['Étape',before.codeEtape,after.codeEtape],['Période',before.periode,after.periode],['Devoir',before.faitALaMaison,after.faitALaMaison],['Évaluation notée',before.parametresEvaluation?.evaluee,after.parametresEvaluation?.evaluee],['Résultats visibles dans Mozaïk',before.parametresEvaluation?.resultatsDisponibles,after.parametresEvaluation?.resultatsDisponibles],['Date',before.dateActivite,after.dateActivite],['Présence dans l’horaire',before.afficheeDansHoraire,after.afficheeDansHoraire]];
+      const fields=[['Titre',before.titre,after.titre],['Maximum',before.parametresEvaluation?.noteMaximale,after.parametresEvaluation?.noteMaximale],['Pondération',before.parametresEvaluation?.ponderation,after.parametresEvaluation?.ponderation],['Portée au bulletin',before.parametresEvaluation?.porteeAuBulletin,after.parametresEvaluation?.porteeAuBulletin],['Compétence',before.parametresEvaluation?.competence,after.parametresEvaluation?.competence],['Période',before.periode,after.periode],['Devoir',before.faitALaMaison,after.faitALaMaison],['Évaluation notée',before.parametresEvaluation?.evaluee,after.parametresEvaluation?.evaluee],['Résultats visibles dans Mozaïk',before.parametresEvaluation?.resultatsDisponibles,after.parametresEvaluation?.resultatsDisponibles],['Date',before.dateActivite,after.dateActivite],['Présence dans l’horaire',before.afficheeDansHoraire,after.afficheeDansHoraire]];
       const show=value=>value===true?'Oui':value===false?'Non':value??'À compléter';
       for(const [label,oldValue,newValue]of fields){if(oldValue===newValue)continue;const p=document.createElement('p');p.textContent=`${label} : ${show(oldValue)} → ${show(newValue)}`;body.append(p);}
       const reviewHost=document.createElement('section');body.append(reviewHost);
@@ -196,8 +247,12 @@
       const finish=ok=>{if(settled)return;settled=true;active=null;dialog.close();dialog.remove();resolve(ok);};
       const cancel=document.createElement('button');cancel.type='button';cancel.className='btn';cancel.textContent='Annuler';cancel.onclick=()=>finish(false);
       const confirm=document.createElement('button');confirm.type='button';confirm.className='btn btn-primary';confirm.textContent=stale?'Terminer l’ancien envoi':'Confirmer l’envoi';confirm.disabled=true;
-      const review=window.CardinalMozaikReview.mount(reviewHost,preview,context,ready=>{confirm.disabled=!ready;});
-      confirm.onclick=()=>{if(review.canConfirm())finish(true);};
+      let gradesReady=false;
+      const approved=()=>!approval||approval.checked;
+      const update=()=>{confirm.disabled=!gradesReady||!approved();};
+      approval?.addEventListener('change',update);
+      const review=window.CardinalMozaikReview.mount(reviewHost,preview,context,ready=>{gradesReady=ready;update();});
+      confirm.onclick=()=>{if(approved()&&review.canConfirm())finish(true);};
       dialog.addEventListener('cancel',event=>{event.preventDefault();finish(false);});
       dialog.addEventListener('close',()=>finish(false));
       actions.append(cancel,confirm);dialog.append(heading,body,actions);document.body.append(dialog);active=dialog;dialog.showModal();

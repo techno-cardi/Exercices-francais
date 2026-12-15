@@ -35,3 +35,43 @@
 .mozaik-review-dialog .dialog-actions button:disabled { cursor:not-allowed; }
 .mozaik-review-parameters { overflow:auto; margin-bottom:12px; }
 .mozaik-review-parameters .grade-table { min-width:560px; font-size:.88rem; }
+
+.gestion-term-notice, .gestion-import-defaults {
+  background:#eef6ff; color:#173e68; border:1px solid #c8dcf4; border-radius:12px;
+  padding:14px 16px; margin:0 0 14px; line-height:1.5;
+}
+.gestion-term-notice p,.gestion-import-defaults p { margin:4px 0 8px; }
+.gestion-import-defaults h3 { font-size:1rem; margin:0 0 8px; }
+.gestion-import-defaults label { display:inline-flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.gestion-import-defaults select { width:auto; max-width:100%; }
+.gestion-term-change { background:#fff5df; border-color:#e9c37a; color:#743c06; }
+.gestion-term-change label { display:flex; align-items:center; gap:8px; font-weight:600; cursor:pointer; }
+.gestion-import-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr)); gap:10px; margin-top:12px; }
+.gestion-import-fields > div,.gestion-metadata-list section { min-width:0; }
+.gestion-source { display:block; padding:9px 0; font-weight:600; overflow-wrap:anywhere; }
+.gestion-weight-warning { color:#8c4708; font-weight:600; }
+#gestionImportsContent .select { max-width:100%; min-width:0; }
+#gestionImportsContent li { margin-bottom:12px; }
+
+.gestion-weight-entry { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:8px; }
+.gestion-weight-entry input { width:min(100%,190px); padding:7px 10px; }
+#gestionImportsContent .gestion-metadata-list { display:grid; grid-template-columns:minmax(0,1fr); }
+#gestionImportsDialog .formative-dialog-body { grid-template-columns:minmax(0,1fr); }
+#gestionImportsDialog .formative-section { grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere; }
+
+#gestionImportsDialog[open] { max-height:calc(100dvh - 28px); }
+#gestionImportsContent .gestion-metadata-list { max-height:none; overflow:visible; }
+#gestionImportsScope { margin:0 0 6px; }
+.gestion-batch-fields { display:flex; flex-wrap:wrap; gap:6px 20px; }
+.gestion-batch-fields p { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.gestion-import-fields .field-label { margin-top:0; }
+.gestion-import-fields { margin-top:6px; }
+@media (max-width:640px) {
+  #gestionImportsDialog .dialog-head, #gestionImportsDialog .dialog-actions { padding:12px; }
+  #gestionImportsDialog .dialog-head h2 { font-size:1.1rem; }
+  #gestionImportsDialog .formative-dialog-body { padding:10px 12px; }
+  #gestionImportsContent .gestion-import-defaults { padding:10px; font-size:.88rem; }
+  #gestionImportsContent .gestion-import-defaults select { padding:6px 10px; }
+  .gestion-batch-fields p { margin:0; }
+  .gestion-batch-fields { margin-bottom:6px; }
+}
