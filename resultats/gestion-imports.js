@@ -30,11 +30,13 @@
       dialog.innerHTML = '<div class="dialog-head"><h2 id="gestionImportsTitle"></h2><button type="button" class="icon-btn" id="gestionImportsClose" aria-label="Fermer">×</button></div><div class="formative-dialog-body"><p id="gestionImportsScope" class="hint"></p><div id="gestionImportsContent"></div><p id="gestionImportsError" class="alert" role="alert"></p></div><div class="dialog-actions"><button type="button" class="btn btn-ghost" id="gestionImportsCancel">Annuler</button><button type="button" class="btn btn-primary" id="gestionImportsSubmit"></button></div>';
       document.body.appendChild(dialog);
       dialog.addEventListener('close', () => { if (!dialog.open) cleanup(); });
-      dialog.addEventListener('cancel', cleanup);
+      dialog.addEventListener('cancel', e=>{if(session?.confirming)e.preventDefault();else cleanup();});
       el('gestionImportsClose').onclick = close; el('gestionImportsCancel').onclick = close;
       el('gestionImportsSubmit').onclick = submit; el('gestionImportsContent').onchange = change;
     }
     session = {kind, schoolYear:state.schoolYear,group:String(state.dashboardGroup || ''), navigation:state.navigationRevision, token:state.teacherToken, busy:false, previewId:null, choices:new Map(), resultGroups:{}, unresolved:[]};
+    el('gestionImportsContent').inert=false;
+    el('gestionImportsCancel').disabled=el('gestionImportsClose').disabled=false;
     el('gestionImportsTitle').textContent = title;
     el('gestionImportsScope').textContent = `Groupe ${session.group}`;
     el('gestionImportsContent').textContent = 'Lecture en cours…';
@@ -61,9 +63,16 @@
       return;
     }
     invalidate(s);
-    if (node.dataset.activity !== undefined) {
+    if (node.dataset.batchTerm !== undefined) s.defaultTerm = node.value;
+    else if (node.dataset.batchOnce !== undefined) s.once = node.checked;
+    else if (node.dataset.onlyTerm !== undefined) {
+      const item = s.choices.get(node.dataset.onlyTerm);
+      if(item?.mode==='create') item.onlyTerm=node.value || null;
+    } else if (node.dataset.activity !== undefined) {
       const id = node.dataset.activity, row = s.rows?.find(r => r.activityId === id);
       if (!row?.selectable) return;
+      const only = Array.from(el('gestionImportsContent').querySelectorAll?.('[data-only-term]')||[]).find(n=>n.dataset.onlyTerm===id);
+      if(only){only.disabled=node.value!=='create';only.value='';}
       if (!node.value) s.choices.delete(id);
       else if (node.value === 'create') s.choices.set(id, {activityId:id, mode:'create'});
       else if (node.value.startsWith('associate:') && row.candidates?.some(c => c.id === node.value.slice(10))) s.choices.set(id, {activityId:id, mode:'associate', assignmentId:node.value.slice(10)});
@@ -98,23 +107,35 @@
     item.resolve(valid(item.session) ? event.data.result : null);
   });
   window.addEventListener('cardinal-group-changed', close);
+  const hasSourceTerm = row => String(row.metadata?.term ?? '').trim() !== '';
+  const termOptions = (value,label) => '<option value="">'+label+'</option>'+[1,2,3].map(t =>
+    '<option value="'+t+'"'+(Number(value)===t?' selected':'')+'>Étape '+t+'</option>').join('');
+  function missingTerm(s){
+    return s.rows.some(r=>s.choices.get(r.activityId)?.mode==='create' && !hasSourceTerm(r) && !s.choices.get(r.activityId).onlyTerm);
+  }
   function metadataRows(s) {
     const labels = {linked:'✅ Déjà importé', already_exists:'✅ Déjà présent · association à vérifier', missing:'À importer', ambiguous:'Correspondance à vérifier'};
     const missing = s.rows.filter(row => row.status === 'missing' && row.selectable);
+    const preference = s.rows.some(row=>row.selectable && !hasSourceTerm(row)) ?
+      '<p><label>Étape des nouveaux travaux sans étape <select class="select" data-batch-term>'+termOptions(s.defaultTerm,'Choisir une étape…')+'</select></label> '+
+      '<label><input type="checkbox" data-batch-once'+(s.once?' checked':'')+'> Pour cet import seulement</label></p>' : '';
     const rank = row => row.status === 'missing' ? 0 : row.status === 'linked' ? 2 : 1;
     const rows = [...s.rows].sort((a,b) => rank(a)-rank(b));
-    el('gestionImportsContent').innerHTML = `<p>${missing.length} ${missing.length === 1 ? 'travail manquant' : 'travaux manquants'}. Import des paramètres uniquement, sans notes.</p><button type="button" class="btn btn-ghost" id="gestionImportsAllMissing"${!s.complete || !missing.length ? ' disabled' : ''}>Importer tous les manquants (${missing.length})</button>` +
+    el('gestionImportsContent').innerHTML = preference + `<p>${missing.length} ${missing.length === 1 ? 'travail manquant' : 'travaux manquants'}. Import des paramètres uniquement, sans notes.</p><button type="button" class="btn btn-ghost" id="gestionImportsAllMissing"${!s.complete || !missing.length ? ' disabled' : ''}>Importer tous les manquants (${missing.length})</button>` +
       (s.complete ? '' : '<p class="alert">Liste Mozaïk incomplète : import bloqué. Ferme puis recharge la liste.</p>') +
       '<div class="gestion-metadata-list">' + (rows.length ? rows.map(row => {
         const m = row.metadata || {}, selected = s.choices.get(row.activityId);
         const label = row.status === 'ambiguous' && row.candidates?.length === 1 ? '✅ Déjà présent · association à vérifier' : labels[row.status] || row.status;
         return `<section class="formative-section"><h3>${esc(row.title || 'Sans titre')}</h3><p>${esc(label)} · ${m.maxScore == null || Number(m.maxScore) <= 0 ? 'À compléter' : esc(m.maxScore) + ' points'} · ${esc(m.activityDate || 'Date absente')}</p>` +
-          (row.selectable ? `<label>Action <select class="select" data-activity="${esc(row.activityId)}"><option value="">Ne pas importer</option><option value="create"${selected?.mode === 'create' ? ' selected' : ''}>Créer un nouveau travail</option>${(row.candidates || []).map(c => `<option value="associate:${esc(c.id)}"${selected?.assignmentId === c.id ? ' selected' : ''}>Associer : ${esc(c.title)} · ${esc(c.activityDate || 'sans date')} · étape ${esc(c.term ?? '—')} · ${esc(c.maxScore ?? '—')} points</option>`).join('')}</select></label>` : '<p>Association existante à conserver ou à vérifier dans le travail.</p>') + '</section>';
+          (row.selectable ? `<label>Action <select class="select" data-activity="${esc(row.activityId)}"><option value="">Ne pas importer</option><option value="create"${selected?.mode === 'create' ? ' selected' : ''}>Créer un nouveau travail</option>${(row.candidates || []).map(c => `<option value="associate:${esc(c.id)}"${selected?.assignmentId === c.id ? ' selected' : ''}>Associer : ${esc(c.title)} · ${esc(c.activityDate || 'sans date')} · étape ${esc(c.term ?? '—')} · ${esc(c.maxScore ?? '—')} points</option>`).join('')}</select></label>` +
+            (hasSourceTerm(row) ? '<p>Étape fournie par la source en création — '+esc(m.term)+'</p>' :
+            '<label>Pour ce travail seulement <select class="select" data-only-term="'+esc(row.activityId)+'"'+(selected?.mode==='create'?'':' disabled')+'>'+termOptions(selected?.onlyTerm,'Utiliser l’étape de l’import')+'</select></label>') : '<p>Association existante à conserver ou à vérifier dans le travail.</p>') + '</section>';
       }).join('') : '<p>Aucun travail Mozaïk dans cette portée.</p>') + '</div>';
     el('gestionImportsAllMissing').onclick = async () => {
       if (!valid(s) || s.busy || !s.complete || !missing.length) return;
-      invalidate(s); s.choices.clear();
-      for (const row of missing) s.choices.set(row.activityId, {activityId:row.activityId, mode:'create'});
+      invalidate(s);
+      const previous = s.choices;
+      s.choices = new Map(missing.map(row=>[row.activityId, {activityId:row.activityId, mode:'create',onlyTerm:previous.get(row.activityId)?.onlyTerm}]));
       metadataRows(s); updateButton(s); await submit();
     };
   }
@@ -130,6 +151,13 @@
       const response = await request(s, 'mozaikPreview', {scope:s.scope, activities:s.activities, complete:s.complete});
       if (!valid(s)) return;
       s.rows = response.preview?.rows || [];
+      if (s.rows.some(r=>r.selectable && !hasSourceTerm(r))) {
+        try {
+          const t = await request(s,'importTerm',{});
+          if(Number(t.year)===Number(s.schoolYear) && [1,2,3].includes(t.term)) s.defaultTerm=t.term;
+        } catch { /* choix manuel disponible */ }
+        if (!valid(s)) return;
+      }
       for (const row of s.rows) if (row.status === 'missing' && row.selectable) s.choices.set(row.activityId, {activityId:row.activityId, mode:'create'});
       el('gestionImportsScope').textContent = `Groupe ${s.group} · Année ${s.scope.schoolYear} · Matière ${s.scope.subjectId}`;
       metadataRows(s);
@@ -173,6 +201,11 @@
     const s = session; if (!s || !valid(s) || s.busy || el('gestionImportsSubmit').disabled) return;
     if (s.kind === 'copies') {const resolve = s.resolveCopy; s.resolveCopy = null; const id = s.selectedCopy; close(); resolve?.(id); return;}
     s.busy = true; updateButton(s); el('gestionImportsError').textContent = '';
+    if (s.kind==='mozaik') {
+      s.confirming=!!s.previewId;
+      el('gestionImportsContent').inert=true;
+      el('gestionImportsCancel').disabled=el('gestionImportsClose').disabled=s.confirming;
+    }
     try {
       if (s.kind === 'destination') {
         const picked = (s.rows || []).find(row => String(row.activityId) === String(s.destination));
@@ -208,11 +241,24 @@
       if (!s.previewId) {
         if (s.kind === 'split') await prepareSplit(s);
         else {
-          const response = await request(s, 'mozaikPreview', {scope:s.scope, activities:s.activities, complete:s.complete, selections:Array.from(s.choices.values())});
+          if (missingTerm(s) && !s.defaultTerm) throw new Error('Choisis une étape pour les nouveaux travaux.');
+          const termChoice={term:s.defaultTerm||null,once:!!s.once};
+          const response = await request(s, 'mozaikPreview', {scope:s.scope, activities:s.activities, complete:s.complete, termChoice, selections:Array.from(s.choices.values())});
           if (!valid(s)) return;
+          const terms=new Map((response.preview?.importedTerms||[]).map(item=>[item.id,item.term]));
+          for(const row of s.rows){
+            const selected=s.choices.get(row.activityId);
+            if(selected?.mode!=='create')continue;
+            const expected=hasSourceTerm(row)?row.metadata.term:(selected.onlyTerm||s.defaultTerm);
+            if (Number(terms.get(row.activityId))!==Number(expected)) throw new Error('Étape non confirmée par le serveur. Actualise Gestion.');
+          }
           s.previewId = response.previewId;
           if (!s.previewId) throw new Error('Aucune modification à confirmer. Recharge la liste.');
-          el('gestionImportsContent').innerHTML = `<p>${s.choices.size} travaux sélectionnés pour le groupe ${esc(s.group)}.</p><ul>` + Array.from(s.choices.values()).map(choice => `<li>${esc(s.rows.find(r => r.activityId === choice.activityId)?.title)} : ${choice.mode === 'create' ? 'nouveau travail non publié' : 'association au travail choisi; notes conservées'}</li>`).join('') + '</ul><p>Aucune note importée. Aucun changement dans Mozaïk.</p>';
+          el('gestionImportsContent').innerHTML = `<p>${s.choices.size} travaux sélectionnés pour le groupe ${esc(s.group)}.</p><ul>` + Array.from(s.choices.values()).map(choice => `<li>${esc(s.rows.find(r => r.activityId === choice.activityId)?.title)} : ${choice.mode === 'create' ? 'nouveau travail non publié, étape '+esc(terms.get(choice.activityId)) : 'association au travail choisi, étape et notes conservées'}</li>`).join('') + '</ul><p>Aucune note importée. Aucun changement dans Mozaïk.</p>';
+          el('gestionImportsContent').innerHTML += missingTerm(s) && !s.once ?
+            '<p>Étape '+esc(s.defaultTerm)+' retenue pour tous tes groupes après confirmation.</p>' : '<p>Préférence inchangée.</p>';
+          el('gestionImportsContent').innerHTML += '<button type="button" class="btn btn-ghost" id="editBatchTerms">Modifier avant de confirmer</button>';
+          el('editBatchTerms').onclick=()=>{if(valid(s)&&!s.busy&&!s.confirmedResult){invalidate(s);metadataRows(s);updateButton(s);}};
           el('gestionImportsSubmit').textContent = 'Confirmer l’import des travaux';
         }
       } else {
@@ -235,7 +281,12 @@
         el('gestionImportsSubmit').textContent = 'Actualiser la liste';
       } else error(s, e);
     }}
-    finally {if (valid(s)) {s.busy = false; updateButton(s);}}
+    finally {if (valid(s)) {
+      s.busy = false; s.confirming=false;
+      el('gestionImportsContent').inert=!!s.confirmedResult;
+      el('gestionImportsCancel').disabled=el('gestionImportsClose').disabled=false;
+      updateButton(s);
+    }}
   }
   async function loadDestination(s) {
     s.busy = true;

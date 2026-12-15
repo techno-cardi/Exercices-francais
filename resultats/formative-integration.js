@@ -14,7 +14,38 @@
   let confirmedImport = null;
   let frozenGroup = '';
   let frozenYear = null;
+  let termOwner = '', proposedTerm = '', termApplied = false;
+  function sourceTerm() { return String(currentImport?.term ?? '').trim(); }
+  function setTermMode(existing) {
+    const select = document.getElementById('formativeTerm');
+    const once = document.getElementById('formativeTermOnce');
+    const explicit = sourceTerm();
+    const locked = !!existing || !!explicit;
+    select.disabled = locked;
+    once.disabled = locked;
+    once.parentElement.hidden = locked;
+    if (!existing && explicit) select.value = explicit;
+    document.getElementById('formativeTermInfo').textContent = existing ? 'Étape du travail conservée.'
+      : explicit ? 'Étape fournie par la source.' : 'Proposée pour tous tes groupes après confirmation.';
+  }
+  async function suggestTerm(payload) {
+    const owner = termOwner, year = frozenYear;
+    try {
+      const r = await api(TEACHER_ENDPOINT,{action:'importTerm',token:owner,schoolYear:year});
+      if (payload !== currentImport || state.teacherToken !== owner || year !== state.schoolYear || Number(r.year)!==Number(year)) return;
+      proposedTerm = [1,2,3].includes(r.term) ? String(r.term) : '';
+      const select = document.getElementById('formativeTerm');
+      if (!select.disabled && !termApplied && !select.value && !preparedPreview) select.value=proposedTerm;
+    } catch { /* Le champ vide impose un choix manuel. */ }
+  }
   let importBusy = false;
+  let confirmingTerm = false;
+  function lockImport(working, confirming=false) {
+    confirmingTerm = confirming;
+    for(const id of ['closeFormativeDialog','cancelFormativeImport']) document.getElementById(id).disabled = confirming;
+    const body = document.getElementById('formativeImportDialog')?.querySelector?.('.formative-dialog-body');
+    if (body) body.inert = working || !!confirmedImport;
+  }
   let pendingCatalogBusy = false;
   let pendingCatalogPayload = null;
   const excludedEmails = new Set();
@@ -134,7 +165,9 @@
             <div><label class="field-label" for="formativeCompetence">Compétence</label><select id="formativeCompetence" class="select"><option value="lecture">Lire</option><option value="ecriture">Écrire</option><option value="oral">Communiquer oralement</option></select></div>
             <div><label class="field-label" for="formativeType">Type</label><select id="formativeType" class="select"><option>SAÉ</option><option>Évaluation</option><option>Lecture</option><option>Test</option><option>Examen</option><option>Travail</option><option>Autre</option></select></div>
             <div><label class="field-label" for="formativeWeight">Pondération (%)</label><input id="formativeWeight" class="input" type="number" min="0" max="100" step="0.1"></div>
-            <div><label class="field-label" for="formativeTerm">Étape</label><select id="formativeTerm" class="select"><option value="1">Étape 1</option><option value="2">Étape 2</option><option value="3">Étape 3</option></select></div>
+            <div><label class="field-label" for="formativeTerm">Étape</label><select id="formativeTerm" class="select"><option value="">Choisir une étape…</option><option value="1">Étape 1</option><option value="2">Étape 2</option><option value="3">Étape 3</option></select>
+              <small id="formativeTermInfo"></small>
+              <label><input type="checkbox" id="formativeTermOnce"> Pour ce travail seulement</label></div>
             <div><label class="field-label" for="formativeDate">Date</label><input id="formativeDate" class="input" type="date"></div>
             <div><label class="field-label" for="formativePeriod">Période</label><input id="formativePeriod" class="input" type="number" min="1" max="20" value="3"></div>
           </div>
@@ -152,7 +185,9 @@
           <button id="confirmFormativeImport" class="btn btn-primary" type="button">Prévisualiser les notes</button>
         </div>`;
       document.body.appendChild(dialog);
+      dialog.addEventListener('cancel',event=>{if(confirmingTerm)event.preventDefault();});
       dialog.querySelector('#closeFormativeDialog').onclick = () => dialog.close();
+      dialog.querySelector('#formativeTerm').onchange = event => {termApplied = true; proposedTerm = event.target.value;};
       dialog.querySelector('#cancelFormativeImport').onclick = () => dialog.close();
       dialog.querySelector('#formativeDestination').addEventListener('change', fillSettingsFromDestination);
       dialog.querySelector('#formativeQuestionList').addEventListener('change', updateSelectedTotal);
@@ -225,7 +260,7 @@
       document.getElementById('formativeCompetence').value = 'lecture';
       document.getElementById('formativeType').value = 'SAÉ';
       document.getElementById('formativeWeight').value = '';
-      document.getElementById('formativeTerm').value = '1';
+      document.getElementById('formativeTerm').value = proposedTerm;
       document.getElementById('formativeDate').value = today();
       document.getElementById('formativePeriod').value = '3';
       document.getElementById('formativeVisible').checked = false;
@@ -242,7 +277,7 @@
     if (a.schoolYear != null && String(a.schoolYear) !== String(state.schoolYear)) return 'Ce travail appartient à une autre année scolaire. Choisis un travail de l’année active.';
     return '';
   }
-  function showImportModal(snapshot, destinationId = '') {
+  function showImportModal(snapshot, destinationId = '', suggestDestination = true) {
     if(state.yearContext && (!state.yearContext.isActive||state.yearContext.readOnly)){notify('Choisis l’année active pour importer depuis Formative.','error');return;}
     const sourceGroup = String(snapshot.groupCode || '').trim();
     const explicitDestination = destinationId ? assignmentForDestination(destinationId) || (state.currentAssignment?.id === destinationId ? state.currentAssignment : null) : null;
@@ -262,11 +297,15 @@
     // The sending Formative class is authoritative; the dashboard may still show another group.
     frozenGroup = sourceGroup;
     frozenYear = state.schoolYear;
+    termOwner = state.teacherToken;
+    proposedTerm = ''; termApplied = false;
+    document.getElementById('formativeTermOnce').checked = false;
+    if (!sourceTerm() && !destinationId) suggestTerm(currentImport);
     lockedDestinationId = destinationId || '';
     const linked = (state.teacherAssignments || []).filter(a => a.formativeId === snapshot.formativeId && !destinationScopeError(a, frozenGroup)
       && (!a.formativeSectionId || !snapshot.sectionId || a.formativeSectionId === snapshot.sectionId)
       && (!a.formativeAssignmentId || !snapshot.assignmentId || a.formativeAssignmentId === snapshot.assignmentId));
-    const suggestedDestinationId = linked.length === 1 ? String(linked[0].id) : '';
+    const suggestedDestinationId = suggestDestination && linked.length === 1 ? String(linked[0].id) : '';
     const initialDestinationId = destinationId || suggestedDestinationId;
     const dialog = document.getElementById('formativeImportDialog');
     const body = dialog.querySelector('.formative-dialog-body');
@@ -357,6 +396,7 @@
   function setDestinationMode(a) {
     const ids = ['formativeWorkTitle','formativeCompetence','formativeType','formativeWeight','formativeTerm','formativeDate','formativePeriod','formativeVisible','formativeReportCard'];
     ids.forEach(id => { document.getElementById(id).disabled = !!a; });
+    setTermMode(a);
     document.getElementById('formativeDestinationSummary').textContent = a
       ? `Maximum actuel : ${maxLabel(a.maxScore)} · Pondération conservée : ${a.weight === null || a.weight === undefined ? 'À compléter' : formatNumber(a.weight) + ' %'}. Les paramètres du travail sont conservés.`
       : `Nouveau travail du groupe ${frozenGroup}.`;
@@ -451,17 +491,25 @@
     const settings = a ? currentSettings(a) : {
       title: document.getElementById('formativeWorkTitle').value.trim(), competenceKind:kind, competencies:competencyArray(kind),
       weight: document.getElementById('formativeWeight').value === '' ? null : Number(document.getElementById('formativeWeight').value),
-      term:Number(document.getElementById('formativeTerm').value || 1),activityDate:document.getElementById('formativeDate').value || today(),
+      term:Number(document.getElementById('formativeTerm').value),activityDate:document.getElementById('formativeDate').value || today(),
       activityType:document.getElementById('formativeType').value,published:visible,resultsVisible:visible,
       reportCardEnabled:document.getElementById('formativeReportCard').checked,showInSchedule:true,homework:false,
       period:Number(document.getElementById('formativePeriod').value || 3),instructions:'',groups:[frozenGroup]
     };
+    if (termOwner !== state.teacherToken || frozenYear !== state.schoolYear) {
+      warning.textContent = 'Session modifiée. Rouvre l’import.'; warning.classList.remove('hidden'); return;
+    }
+    if (!a && ![1,2,3].includes(settings.term)) {
+      warning.textContent = sourceTerm() ? 'Étape invalide dans la source.' : 'Choisis une étape.';
+      warning.classList.remove('hidden'); return;
+    }
+    const termChoice = a ? undefined : {term:settings.term,once:document.getElementById('formativeTermOnce').checked};
     if (!settings.title) { warning.textContent = 'Entre un titre pour le travail.'; warning.classList.remove('hidden'); return; }
     const revision = importRevision;
     const token = state.teacherToken, year = state.schoolYear, yearRevision = state.schoolYearRevision, navigation = state.navigationRevision;
     const confirming = !!preparedPreview;
     try {
-      importBusy = true; btn.disabled = true; warning.classList.add('hidden');
+      importBusy = true; lockImport(true, confirming); btn.disabled = true; warning.classList.add('hidden');
       if (String(currentImport.groupCode || '').trim() !== frozenGroup) throw new Error('Le groupe source a changé. Rouvre l’import depuis Formative.');
       if (dest) {
         const scopeError = destinationScopeError(a, frozenGroup);
@@ -476,7 +524,16 @@
         if(revision!==importRevision)return;
         if(!fresh?.ok || !Array.isArray(fresh.payload?.hierarchy))throw new Error(fresh?.message || 'La source Formative doit être relue pour vérifier les sous-parties.');
         if(['formativeId','assignmentId','sectionId','groupCode'].some(key=>String(fresh.payload[key] || '')!==String(previous[key] || '')))throw new Error('La classe Formative ouverte a changé. Rouvre l’import depuis la bonne classe.');
-        showImportModal(fresh.payload,dest);
+        if(token!==state.teacherToken || year!==state.schoolYear || yearRevision!==state.schoolYearRevision) return;
+        const oldTerm = String(previous.term??'').trim(), freshTerm = String(fresh.payload.term??'').trim();
+        if (oldTerm && freshTerm && oldTerm!==freshTerm) throw new Error('Étapes sources contradictoires. Rouvre le fichier actualisé.');
+        const explicit = freshTerm || oldTerm;
+        showImportModal({...fresh.payload,term:explicit||null},dest,false);
+        if (!dest && !explicit) {
+          proposedTerm=String(settings.term); termApplied=true;
+          document.getElementById('formativeTerm').value=proposedTerm;
+          document.getElementById('formativeTermOnce').checked=termChoice.once;
+        }
         stateEl.textContent='Questions actualisées. Prévisualise les notes avant de confirmer.';
         return;
       }
@@ -484,13 +541,14 @@
       if(frozenYear!==state.schoolYear)throw new Error('L’année a changé. Rouvre l’import depuis la bonne année.');
       const result = await api(TEACHER_ENDPOINT, confirming
         ? {action:'formativeConfirm',token:state.teacherToken,schoolYear:frozenYear,previewId:preparedPreview.previewId}
-        : {action:'formativePreview',token:state.teacherToken,schoolYear:frozenYear,formative:currentImport,selectedEmails:excludedEmails.size ? (currentImport.students || []).map(s => String(s.email || '').trim().toLowerCase()).filter(email => email && !excludedEmails.has(email)) : undefined,selectedQuestionIds:ids,destinationAssignmentId:dest,scaleMode:document.getElementById('formativeScaleMode').value || 'origin',settings});
+        : {action:'formativePreview',token:state.teacherToken,schoolYear:frozenYear,formative:currentImport,termChoice,selectedEmails:excludedEmails.size ? (currentImport.students || []).map(s => String(s.email || '').trim().toLowerCase()).filter(email => email && !excludedEmails.has(email)) : undefined,selectedQuestionIds:ids,destinationAssignmentId:dest,scaleMode:document.getElementById('formativeScaleMode').value || 'origin',settings});
       if (revision !== importRevision || !currentImport || token !== state.teacherToken || year !== state.schoolYear || yearRevision !== state.schoolYearRevision || navigation !== state.navigationRevision) return;
       if (result?.ok === false) throw new Error(result.message || result.error || 'Import Formative impossible.');
       if (!confirming) {
         if (!result?.previewId || !result?.preview) throw new Error('Le serveur n’a pas fourni un aperçu valide.');
+        if (!a && Number(result.preview.importedTerm)!==settings.term) throw new Error('Étape non confirmée par le serveur. Actualise Gestion.');
         preparedPreview = {previewId:result.previewId,expiresAt:result.expiresAt};
-        renderPreview(result.preview); btn.textContent = 'Confirmer l’import'; stateEl.textContent = 'Vérifie les changements avant de confirmer.';
+        renderPreview(result.preview); btn.textContent = 'Confirmer l’import'; stateEl.textContent = 'Étape '+settings.term+' — '+(a || sourceTerm() || termChoice.once ? 'Préférence inchangée.' : 'Ce choix sera retenu après confirmation.')+' Vérifie les changements avant de confirmer.';
       } else {
         if (!result?.assignmentId) throw new Error('Le serveur n’a pas confirmé le travail importé.');
         confirmedImport = {result, payload:currentImport, revision, token, year, yearRevision, navigation};
@@ -502,7 +560,7 @@
       if (!confirming || definitive) invalidatePreview();
       else btn.textContent = 'Réessayer la confirmation';
       warning.textContent = error?.message || String(error); warning.classList.remove('hidden'); stateEl.textContent = confirming ? 'La confirmation peut être réessayée sans créer un deuxième travail.' : '';
-    } finally { importBusy = false; btn.disabled = false; }
+    } finally { importBusy = false; lockImport(false); btn.disabled = false; }
   }
   function onGroupChanged() {
     invalidatePreview();

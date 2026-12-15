@@ -7,8 +7,8 @@ function harness(){
  const nodes=new Map(),listeners={},calls=[],opened=[];
  function el(id){if(!nodes.has(id))nodes.set(id,{id,innerHTML:'',textContent:'',disabled:false,open:false,value:'',dataset:{},addEventListener(t,f){this['on'+t]=f;},showModal(){this.open=true;},close(){this.open=false;this.onclose?.();}});return nodes.get(id);}
  const window={addEventListener(t,f){listeners[t]=f;},postMessage(m){this.sent=m;}};
- const state={teacherToken:'t',extensionReady:true,extensionVersion:'1.3.24',dashboardGroup:'101',detailGroup:'101',navigationRevision:1,currentAssignment:{id:'old',groups:['101','102'],title:'Ancien'}};
- const context={window,state,document:{getElementById(id){return id==='gestionImportsDialog' ? nodes.get(id)||null : el(id);},createElement(){return el('gestionImportsDialog');},body:{appendChild(){}}},location:{origin:'https://local'},crypto:require('node:crypto').webcrypto,setTimeout(){return 1;},clearTimeout(){},TEACHER_ENDPOINT:'api',api:async(e,p)=>{calls.push(p);const r=context.response;if(p.action==='mozaikPreview'&&r?.preview&&!('links' in r.preview)){const links=(r.preview.rows||[]).filter(row=>row.assignmentId).map(row=>({assignmentId:row.assignmentId,activityId:row.activityId,groupCode:'101',schoolYear:'2026',schoolId:'s',subjectId:'f',mozaikGroupId:'g'}));return {...r,preview:{...r.preview,links}}}return r;},refreshTeacherData:async()=>{},openAssignment:async id=>opened.push(id),notify(){}};
+ const state={teacherToken:'t',schoolYear:2026,extensionReady:true,extensionVersion:'1.3.24',dashboardGroup:'101',detailGroup:'101',navigationRevision:1,currentAssignment:{id:'old',groups:['101','102'],title:'Ancien'}};
+ const context={window,state,document:{getElementById(id){return id==='gestionImportsDialog' ? nodes.get(id)||null : el(id);},createElement(){return el('gestionImportsDialog');},body:{appendChild(){}}},location:{origin:'https://local'},crypto:require('node:crypto').webcrypto,setTimeout(){return 1;},clearTimeout(){},TEACHER_ENDPOINT:'api',api:async(e,p)=>{if(p.action==='importTerm') return {term:2,year:2026};calls.push(p);const r=context.response;if(p.action==='mozaikPreview'&&p.selections&&r?.preview)r.preview.importedTerms=p.selections.map(item=>({id:item.activityId,term:item.onlyTerm||p.termChoice?.term}));if(p.action==='mozaikPreview'&&r?.preview&&!('links' in r.preview)){const links=(r.preview.rows||[]).filter(row=>row.assignmentId).map(row=>({assignmentId:row.assignmentId,activityId:row.activityId,groupCode:'101',schoolYear:'2026',schoolId:'s',subjectId:'f',mozaikGroupId:'g'}));return {...r,preview:{...r.preview,links}}}return r;},refreshTeacherData:async()=>{},openAssignment:async id=>opened.push(id),notify(){}};
  const source=fs.readFileSync(path.join(__dirname,'../../resultats/gestion-imports.js'),'utf8').replace(/\}\)\(\);\s*$/,'window.testImports={submit,change};})();');
  vm.runInNewContext(source,context);
  return{context,window,state,el,listeners,calls,opened,ui:window.testImports};
@@ -165,3 +165,25 @@ async function readyMetadataImport(){
 test('Mozaik metadata import refreshes the displayed cards after confirmation',async()=>{const h=await readyMetadataImport();const views=[];h.context.refreshTeacherData=async options=>{views.push(options?.renderViews);return true;};await h.ui.submit();assert.deepEqual(views,[true]);assert.equal(h.el('gestionImportsDialog').open,false);});
 test('Mozaik committed metadata import retries only the view refresh',async()=>{const h=await readyMetadataImport();h.context.refreshTeacherData=async()=>{throw Error('failed read')};await h.ui.submit();assert.equal(h.el('gestionImportsDialog').open,true);assert.match(h.el('gestionImportsSubmit').textContent,/Actualiser/);h.context.refreshTeacherData=async()=>true;await h.ui.submit();assert.equal(h.calls.filter(c=>c.action==='mozaikConfirm').length,1);assert.equal(h.el('gestionImportsDialog').open,false);});
 test('Mozaik abandoned refresh does not close a new group dialog',async()=>{const h=await readyMetadataImport();let finish;h.context.refreshTeacherData=()=>new Promise(r=>finish=r);const work=h.ui.submit();await new Promise(setImmediate);h.state.dashboardGroup='102';h.listeners['cardinal-group-changed']();finish(true);await work;assert.equal(h.opened.length,0);});
+
+test('Mozaïk, étape de lot, exception et verrou de confirmation',async()=>{
+ const h=harness();
+ h.context.response={preview:{rows:[{activityId:'m',title:'Un',status:'missing',selectable:true,metadata:{}},{activityId:'n',title:'Deux',status:'missing',selectable:true,metadata:{term:1}},{activityId:'o',title:'Trois',status:'missing',selectable:true,metadata:{}}]}};
+ const work=h.window.CardinalGestionImports.openMozaik();deliver(h,snapshot());await work;
+ h.ui.change({target:{dataset:{batchTerm:''},value:'3'}});
+ h.ui.change({target:{dataset:{onlyTerm:'m'},value:'2'}});
+ let endPreview, endConfirm;
+ h.context.api=async(e,p)=>{
+   if(p.action==='mozaikPreview'){
+     assert.equal(p.termChoice.term,'3');assert.equal(p.selections.find(s=>s.activityId==='m').onlyTerm,'2');
+     return new Promise(res=>endPreview=res);
+   }
+   return new Promise(res=>endConfirm=res);
+ };
+ const busy=h.ui.submit();assert.equal(h.el('gestionImportsContent').inert,true);
+ endPreview({previewId:'p',preview:{importedTerms:[{id:'m',term:2},{id:'n',term:1},{id:'o',term:3}]}});await busy;
+ const summary=h.el('gestionImportsContent').innerHTML;
+ assert.match(summary,/Étape 3 retenue/);assert.match(summary,/étape 1/);assert.match(summary,/étape 2/);
+ const next=h.ui.submit();assert.equal(h.el('gestionImportsCancel').disabled,true);
+ endConfirm({assignments:[]});await next;
+});

@@ -7,7 +7,7 @@ function harness() {
   const elements = new Map();
   const listeners = {};
   function element(id) {
-    if (!elements.has(id)) elements.set(id, { id, value:'', textContent:'', innerHTML:'', checked:false, disabled:false, open:false, dataset:{}, options:[], classList:{add(){},remove(){},contains(){return false;},toggle(){}}, addEventListener(type,fn){this[type]=fn;}, showModal(){this.open=true;}, close(){this.open=false;}, add(o){this.options.push(o);}, querySelector(){return null;} });
+    if (!elements.has(id)) elements.set(id, { id, parentElement:{}, value:'', textContent:'', innerHTML:'', checked:false, disabled:false, open:false, dataset:{}, options:[], classList:{add(){},remove(){},contains(){return false;},toggle(){}}, addEventListener(type,fn){this[type]=fn;}, showModal(){this.open=true;}, close(){this.open=false;}, add(o){this.options.push(o);}, querySelector(){return null;} });
     return elements.get(id);
   }
   let selected = [{value:'q1'}];
@@ -19,8 +19,8 @@ function harness() {
   const context={window,document,state,console,location:{origin:'http://local'},crypto:require('node:crypto').webcrypto,sessionStorage:{getItem(){return null;},setItem(){},removeItem(){}},setTimeout(){},clearTimeout(){},setInterval(){},today:()=> '2026-10-26',formatNumber:String,competencyArray:()=>[1],TEACHER_ENDPOINT:'teacher',api:async(e,p)=>{calls.push(p);return context.response;},notify:(...a)=>notifications.push(a),openAssignment:async id=>opened.push(id),refreshTeacherData:async()=>true,fillWorkPage(){},Option:function(text,value){this.text=text;this.value=value;}};
   const source=fs.readFileSync(path.join(__dirname,'../../resultats/formative-integration.js'),'utf8').replace(/\}\)\(\);\s*$/, 'window.testUi = {showImportModal,tryShowPendingImport,confirmImport,fillSettingsFromDestination,updateSelectedTotal,pullCurrentAssignment,associateCurrentAssignment};})();');
   vm.runInNewContext(source,context);
-  const snapshot={formativeId:'f1',groupCode:'101',title:'Formative source',sectionTitle:'Groupe 101',hierarchy:[{id:'q1',parentId:null,kind:'question'}],questions:[{id:'q1',possiblePoints:30,gradedCount:1,label:'Question'}],students:[]};
-  context.response={ok:true,previewId:'p1',expiresAt:'2026-10-27',preview:{rows:[{email:'z@x',name:'Zoé Zola',action:'replace',beforeGrade:20,afterGrade:80,beforeMax:30,targetMaxScore:100},{email:'a@x',name:'Anne Abel',action:'blocked',reason:'Résultat incomplet',beforeGrade:null,afterGrade:null,beforeMax:30,targetMaxScore:100}],counts:{add:0,replace:1,rescale:0,unchanged:0,blocked:1,modified:1},sourceMaxScore:30,targetMaxScore:100,scaleMode:'hundred'}};
+  const snapshot={formativeId:'f1',term:2,groupCode:'101',title:'Formative source',sectionTitle:'Groupe 101',hierarchy:[{id:'q1',parentId:null,kind:'question'}],questions:[{id:'q1',possiblePoints:30,gradedCount:1,label:'Question'}],students:[]};
+  context.response={ok:true,previewId:'p1',expiresAt:'2026-10-27',preview:{importedTerm:2,rows:[{email:'z@x',name:'Zoé Zola',action:'replace',beforeGrade:20,afterGrade:80,beforeMax:30,targetMaxScore:100},{email:'a@x',name:'Anne Abel',action:'blocked',reason:'Résultat incomplet',beforeGrade:null,afterGrade:null,beforeMax:30,targetMaxScore:100}],counts:{add:0,replace:1,rescale:0,unchanged:0,blocked:1,modified:1},sourceMaxScore:30,targetMaxScore:100,scaleMode:'hundred'}};
   return {ui:window.testUi,window,element,context,calls,listeners,snapshot,opened,notifications};
 }
 test('existing destination previews before confirming and preserves native settings',async()=>{
@@ -261,4 +261,58 @@ test('late Formative confirmation never refreshes or opens in another login sess
 test('a saved Formative work whose detail fails to open stays a successful import',async()=>{
  const h=harness();h.context.openAssignment=async()=>{throw Error('detail failed')};h.ui.showImportModal(h.snapshot);await h.ui.confirmImport();h.context.response={ok:true,assignmentId:'new',importedCount:1};await h.ui.confirmImport();await h.ui.confirmImport();
  assert.equal(h.calls.filter(c=>c.action==='formativeConfirm').length,1);assert.equal(h.element('formativeImportDialog').open,false);assert.match(h.notifications.flat().join(' '),/Import enregistré et liste actualisée/);
+});
+
+for(const [initial,fresh,expected,label] of [['',1,'1','source explicite récente'],[1,3,'blocage','conflit entre fichiers'],[null,null,'3','choix ponctuel conservé']]){
+ test('relecture avant import Formative — '+label,async()=>{
+  const h=harness();h.context.state.schoolYear=2026;
+  const prior={...h.snapshot,term:initial};delete prior.hierarchy;
+  h.context.api=async(e,p)=>p.action==='importTerm'?{term:2,year:2026}:h.context.response;
+  h.ui.showImportModal(prior);await new Promise(setImmediate);
+  if(!initial){
+    assert.equal(h.element('formativeTerm').value,'2');
+    h.element('formativeTerm').value='3';
+    h.element('formativeTermOnce').checked=true;
+  }
+  const work=h.ui.confirmImport(),request=h.window.lastRequest;
+  h.listeners.message({source:h.window,origin:'http://local',data:{source:'cardinal-formative-extension',type:'FORMATIVE_EXTENSION_RESULT',requestId:request.requestId,result:{ok:true,payload:{...h.snapshot,term:fresh}}}});
+  await work;await new Promise(setImmediate);
+  if(expected==='blocage'){assert.match(h.element('formativeImportWarning').textContent,/contradictoires/);return;}
+  assert.equal(h.element('formativeTerm').value,expected);
+  assert.equal(h.element('formativeTerm').disabled,!!fresh);
+  if(!fresh)assert.equal(h.element('formativeTermOnce').checked,true);
+ });
+}
+test('Formative sans préférence exige un premier choix et protège une confirmation en cours',async()=>{
+ const h=harness();h.context.state.schoolYear=2026;
+ let done;
+ h.context.api=async(e,p)=>{
+   if(p.action==='importTerm')return {term:null,year:2026};
+   if(p.action==='formativeConfirm')return new Promise(res=>done=res);
+   h.calls.push(p);return h.context.response;
+ };
+ h.ui.showImportModal({...h.snapshot,term:null});await new Promise(setImmediate);
+ await h.ui.confirmImport();assert.equal(h.calls.length,0);
+ assert.match(h.element('formativeImportWarning').textContent,/étape/);
+ h.element('formativeTerm').value='2';h.element('formativeTermOnce').checked=true;
+ await h.ui.confirmImport();assert.equal(h.calls[0].termChoice.once,true);
+ const waiting=h.ui.confirmImport();
+ assert.equal(h.element('cancelFormativeImport').disabled,true);
+ done({ok:true,assignmentId:'new',importedCount:2});await waiting;
+ assert.equal(h.element('cancelFormativeImport').disabled,false);
+});
+
+test('la relecture ne rétablit pas une association écartée au profit de Créer',async()=>{
+ const h=harness();h.context.state.schoolYear=2026;h.context.state.teacherAssignments[0].formativeId='f1';
+ const old={...h.snapshot,term:null};delete old.hierarchy;
+ h.context.api=async(e,p)=>{if(p.action==='importTerm')return {year:2026,term:2};h.calls.push(p);return {previewId:'new',preview:{...h.context.response.preview,importedTerm:3}}};
+ h.ui.showImportModal(old);await new Promise(setImmediate);
+ assert.equal(h.element('formativeDestination').value,'a1');
+ h.element('formativeDestination').value='';h.ui.fillSettingsFromDestination();
+ h.element('formativeTerm').value='3';h.element('formativeTermOnce').checked=true;
+ const work=h.ui.confirmImport(),request=h.window.lastRequest;
+ h.listeners.message({source:h.window,origin:'http://local',data:{source:'cardinal-formative-extension',type:'FORMATIVE_EXTENSION_RESULT',requestId:request.requestId,result:{ok:true,payload:{...old,hierarchy:h.snapshot.hierarchy}}}});
+ await work;await new Promise(setImmediate);await h.ui.confirmImport();
+ assert.equal(h.element('formativeDestination').value,'');assert.equal(h.calls[0].destinationAssignmentId,'');
+ assert.equal(h.calls[0].settings.term,3);assert.equal(h.calls[0].termChoice.once,true);
 });

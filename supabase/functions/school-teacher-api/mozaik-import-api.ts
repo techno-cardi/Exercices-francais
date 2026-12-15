@@ -1,4 +1,5 @@
 import './mozaik-import-core.js';
+import { applyImportTerms } from './import-term.ts';
 
 // The bridge reads Mozaïk using its existing local session. This API receives
 // allowlisted assignment metadata only, never remote credentials or grades.
@@ -50,7 +51,14 @@ export function createMozaikImportApi(deps:any){
   if(context)for(const plan of plans)if(plan.newAssignment)plan.newAssignment.school_year=context.year;
   if(!plans.length)return{previewId:null,expiresAt:null,preview:display};
   const id=crypto.randomUUID(),expiresAt=new Date(Date.now()+15*60*1000).toISOString();
-  const request={scope:preview.scope,selections:plans.map((p:any)=>({activityId:p.mozaikLink.activity_id,assignmentId:p.assignmentId,mode:p.assignmentId?'associate':'create'}))};
+  const raw=new Map(body.activities.map((a:any)=>[String(a.activityId).trim(),a]));
+  const exceptions=new Map(body.selections.map((s:any)=>[String(s.activityId).trim(),s.onlyTerm]));
+  const importTerm=applyImportTerms(plans.map((p:any)=>{
+    const id=p.mozaikLink.activity_id;
+    return {assignment:p.newAssignment,source:(raw.get(id) as any)?.term,only:exceptions.get(id)};
+  }),context?.year,body.termChoice,fail);
+  display.importedTerms=plans.map((p:any)=>({id:p.mozaikLink.activity_id,term:p.newAssignment?.term??p.beforeSnapshot?.assignment?.term}));
+  const request={importTerm,scope:preview.scope,selections:plans.map((p:any)=>({activityId:p.mozaikLink.activity_id,assignmentId:p.assignmentId,mode:p.assignmentId?'associate':'create'}))};
   const {error}=await db.from('school_assignment_operations').insert({id,teacher_email:teacher.email,kind:'mozaik_metadata',request,plan:{items:plans,scope:preview.scope},status:'preview',expires_at:expiresAt});
   if(error)fail('Impossible de préparer l’import des travaux. Aucune donnée n’a été modifiée.',503);
   return{previewId:id,expiresAt,preview:display};
